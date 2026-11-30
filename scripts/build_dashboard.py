@@ -46,6 +46,7 @@ import radar_common
 import advert_rules
 import applications
 import page_frame
+import role_ratings
 
 OUT_DEFAULT = radar_common.REPO_ROOT / "dashboard.html"
 WATCHLIST_PATH = radar_common.REPO_ROOT / "config" / "watchlist.yaml"
@@ -553,6 +554,9 @@ def collect(conn, config) -> dict:
         # exists, which reads as every role read. And the companies that
         # have a page, which a role links to only when there is one.
         "read_keys": radar_common.role_read_keys(conn),
+        # The owner's own latest rating of each role, by the role's key, or
+        # None before the ratings table exists, which reads as none rated.
+        "ratings": role_ratings.load(conn),
         "company_ids": {r[0] for r in conn.execute("SELECT id FROM companies")},
         "threshold": threshold, "fast": fast, "floor": floor, "fresh": fresh,
         "opportunities": opportunities, "acknowledged": acknowledged,
@@ -2978,7 +2982,8 @@ def render_jobs_page(data: dict, config: dict, db_label: str,
                      layout: str = "list") -> str:
     """The Jobs page, from the round-2 design: the queue, the role and the
     advert. Drawn by jobs_page.py, which this keeps the old name for. selected
-    is a row id to open, view one of open, acknowledged, filtered, applied."""
+    is a row id to open, view one of open, unrated, acknowledged, filtered,
+    applied."""
     import jobs_page
     data["serve"] = True
     # The Applied view as the List, as this has always drawn it. The server

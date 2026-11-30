@@ -40,9 +40,13 @@ import tiers
 
 esc = bd.esc
 
-VIEWS = ("open", "acknowledged", "filtered", "applied")
-VIEW_WORDS = {"open": "Open roles", "acknowledged": "Acknowledged",
-              "filtered": "Filtered", "applied": "Applied"}
+VIEWS = ("open", "unrated", "acknowledged", "filtered", "applied")
+VIEW_WORDS = {"open": "Open roles", "unrated": "Not yet rated",
+              "acknowledged": "Acknowledged", "filtered": "Filtered",
+              "applied": "Applied"}
+# The views that list the open roles under their tiers: every open role, and
+# the ones the owner has not rated yet (role_ratings).
+TIERED_VIEWS = ("open", "unrated")
 OPEN_TIERS = tiers.OPEN_TIERS
 GROUP_WORDS = {**tiers.NAMES, "filtered": "Filtered",
                "acknowledged": "Acknowledged", "applied": "Applied"}
@@ -158,7 +162,10 @@ def build_model(data: dict, now: str | None = None, loc: tuple = ()) -> dict:
     A role is new until any advert on its chain has been read; with read
     tracking not yet migrated every role reads as read. loc is the location
     chips chosen: the lists drawn hold the roles they match, and the counts
-    in the header stay those of every role.
+    in the header stay those of every role. Not yet rated is the open roles
+    the owner has no rating of his own on (data["ratings"], role_ratings.load),
+    under the same tiers and in the same order. A role with no rating is
+    unrated, and so is every role before the ratings table exists.
     """
     now = now or radar_common.now_iso()
     read_keys = data.get("read_keys")
@@ -203,15 +210,22 @@ def build_model(data: dict, now: str | None = None, loc: tuple = ()) -> dict:
         reason = o.get("filter_reason") or "filtered"
         filtered_reasons[reason] = filtered_reasons.get(reason, 0) + 1
     loc = tuple(loc or ())
+    rated = data.get("ratings") or {}
+    unrated_all = {t: [o for o in tiers[t] if role_key(o) not in rated]
+                   for t in OPEN_TIERS}
     all_lists = {
         "open": tiers["top"] + tiers["question"] + tiers["reading"],
+        "unrated": [o for t in OPEN_TIERS for o in unrated_all[t]],
         "acknowledged": acknowledged, "filtered": tiers["filtered"],
         "applied": applied,
     }
     totals = {"top": len(tiers["top"]), "question": len(tiers["question"]),
               "reading": len(tiers["reading"]), "filtered": len(tiers["filtered"]),
-              "acknowledged": len(acknowledged), "applied": len(applied)}
+              "acknowledged": len(acknowledged), "applied": len(applied),
+              "unrated": len(all_lists["unrated"])}
     shown = {t: [o for o in rows if loc_matches(o, loc)] for t, rows in tiers.items()}
+    unrated = {t: [o for o in rows if loc_matches(o, loc)]
+               for t, rows in unrated_all.items()}
     acknowledged_shown = [o for o in acknowledged if loc_matches(o, loc)]
     applied_shown = [o for o in applied if loc_matches(o, loc)]
     model = {
@@ -220,8 +234,13 @@ def build_model(data: dict, now: str | None = None, loc: tuple = ()) -> dict:
         "acknowledged": acknowledged_shown, "applied": applied_shown,
         "filtered_reasons": filtered_reasons,
         "all_lists": all_lists,
+        # Not yet rated: the roles drawn in each tier, and how many each tier
+        # holds whatever chips are chosen.
+        "unrated": unrated,
+        "unrated_totals": {t: len(rows) for t, rows in unrated_all.items()},
         "lists": {
             "open": shown["top"] + shown["question"] + shown["reading"],
+            "unrated": [o for t in OPEN_TIERS for o in unrated[t]],
             "acknowledged": acknowledged_shown,
             "filtered": shown["filtered"],
             "applied": applied_shown,
@@ -495,7 +514,7 @@ def row_html(o: dict, view: str, current_key: str | None, now: str,
     current = key == current_key
     unread = bool(o.get("_unread"))
     classes = ["row", "row-queue"]
-    if o.get("tier") == "question" and view == "open":
+    if o.get("tier") == "question" and view in TIERED_VIEWS:
         classes.append("row-question")
     if unread:
         classes.append("is-unread")
@@ -653,6 +672,34 @@ def queue_inner_html(model: dict, view: str, current_key: str | None,
             n = len(model["unscored"])
             out.append(f'<p class="filtered">{n} {"role" if n == 1 else "roles"} '
                        'not scored yet.</p>')
+    elif view == "unrated":
+        # Not yet rated (owner's brief, 30 Nov): the open roles the owner has
+        # no rating of his own on, under their tiers and in the open view's
+        # order. The rows are the open view's rows, with no mark added. A tier
+        # with none to draw is left out, and Reading folds as it does there.
+        left, of = model["unrated"], model["unrated_totals"]
+        drawn = 0
+        for tier in OPEN_TIERS:
+            faces = left[tier]
+            if not faces:
+                continue
+            drawn += 1
+            band = (f"{len(faces)} of {of[tier]}" if loc and len(faces) != of[tier]
+                    else len(faces))
+            fold, lazy, body = "open", False, rows(faces, view)
+            if tier == "reading":
+                show = reading_open or any(role_key(o) == current_key for o in faces)
+                if not show:
+                    fold, lazy, body = "closed", True, ""
+            out.append(group_html(tier, GROUP_WORDS[tier], band,
+                                  sum(o["_unread"] for o in faces), body,
+                                  fold=fold, lazy=lazy))
+        if not drawn:
+            out.append('<p class="empty-note">'
+                       + ("No open role is left to rate." if not totals.get("unrated")
+                          else "No role left to rate here.") + '</p>')
+        out.append(f'<p class="view-link"><a class="link" href="/jobs{view_query("open", loc)}">'
+                   'Back to the open roles</a></p>')
     else:
         faces = model["lists"][view]
         new = sum(1 for o in faces if o.get("_unread"))
@@ -1082,6 +1129,27 @@ def rate_tile_words(o: dict, state: str, word: str, note: str) -> tuple[str, str
     return word, note, ""
 
 
+def gate_tiles(o: dict) -> list:
+    """The four gates as Score's tiles say them, in order: each gate's key and
+    name, its state, the word on its tile, its reason, any link after the
+    reason and, for CV match, the figure. Score draws its tiles from this, and
+    a rating keeps it as what Radar showed (role_ratings.snapshot), so the two
+    cannot differ."""
+    out = []
+    for gate, name, _letter in GATES:
+        state = radar_common.gate_state(o, gate)
+        _mk, _symbol, word = STATE_MARKS[state]
+        note = gate_note(o, gate, state)
+        link = ""
+        if gate == "rate":
+            word, note, link = rate_tile_words(o, state, word, note)
+        figure = (int(o["cv_match"]) if gate == "cv" and o.get("cv_match") is not None
+                  else None)
+        out.append({"gate": gate, "name": name, "state": state, "word": word,
+                    "note": note, "link": link, "figure": figure})
+    return out
+
+
 def score_html(o: dict) -> str:
     """Score, its own section: the tier's pill beside the title, then the four
     gates as tiles, each with its status chip, its name and word, the CV figure
@@ -1094,18 +1162,14 @@ def score_html(o: dict) -> str:
               if tier == "filtered" and o.get("filter_reason") else "")
     lead = reason if tier else '<p class="tier-reason">Not scored yet.</p>'
     gates = []
-    for gate, name, _letter in GATES:
-        state = radar_common.gate_state(o, gate)
-        _mk, _symbol, word = STATE_MARKS[state]
+    for tile in gate_tiles(o):
+        gate, name, state = tile["gate"], tile["name"], tile["state"]
+        word, note, link = tile["word"], tile["note"], tile["link"]
         cls = GATE_TONES.get(state, "is-neu")
-        note = gate_note(o, gate, state)
-        link = ""
-        if gate == "rate":
-            word, note, link = rate_tile_words(o, state, word, note)
         status = esc(word)
-        if gate == "cv" and o.get("cv_match") is not None:
+        if tile["figure"] is not None:
             # The figure shares the status's line, set apart by the drawn rule.
-            status = page_frame.divided([status, f'<span class="gate-figure">{int(o["cv_match"])}%</span>'])
+            status = page_frame.divided([status, f'<span class="gate-figure">{tile["figure"]}%</span>'])
         glow = " gate-glow" if state in ASK_STATES + (radar_common.FAILS,) else ""
         icon = (f'<span class="gate-chip {cls}" aria-hidden="true"><svg viewBox="0 0 20 20" '
                 'width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" '
@@ -1170,6 +1234,107 @@ def asks_section(o: dict, view: str) -> str:
     else:
         return ""
     return pane_section("asks", "Asks", body, "actions")
+
+
+# ------------------------------------------------------------- your rating
+
+def _line_icon(name: str, size: int = 16) -> str:
+    """One of page_frame's line icons drawn alone, in the colour of the text
+    around it unless a rule says otherwise."""
+    return (f'<svg viewBox="0 0 20 20" width="{size}" height="{size}" fill="none" '
+            'stroke="currentColor" stroke-width="1.6" stroke-linecap="round" '
+            'stroke-linejoin="round" aria-hidden="true" focusable="false">'
+            f'{page_frame.ICONS[name]}</svg>')
+
+
+THUMBS = {"up": "thumb-up", "down": "thumb-down"}
+
+
+def _rate_pills(name: str, choices, chosen) -> str:
+    """One row of pills, Add a role's (.seg), each a tick box."""
+    return "".join(
+        f'<label class="seg"><input type="checkbox" name="{name}" value="{esc(key)}"'
+        f'{" checked" if key in chosen else ""}><span>{esc(word)}</span></label>'
+        for key, word in choices)
+
+
+def rating_saved_html(entry: dict) -> str:
+    """His rating once saved: the thumb and its words, the date, what he marked
+    wrong and where he said it belongs for a placed wrong, and his words."""
+    import role_ratings as rr
+    verdict = entry["verdict"]
+    head = (f'<p class="rate-verdict">{_line_icon(THUMBS[verdict], 18)}'
+            + page_frame.divided([esc(rr.VERDICT_WORDS[verdict]),
+                                  f'<span class="rate-when">{esc(_day(entry["rated_at"]))}</span>'])
+            + '</p>')
+    facts = []
+    if verdict == rr.DOWN:
+        wrong = [rr.WRONG_WORDS[w] for w in entry.get("wrong") or [] if w in rr.WRONG_WORDS]
+        if wrong:
+            facts.append(("What was wrong", esc(", ".join(wrong))))
+        if entry.get("belongs") in rr.BELONGS_WORDS:
+            facts.append(("Where it belongs", esc(rr.BELONGS_WORDS[entry["belongs"]])))
+    if entry.get("note"):
+        facts.append((rr.NOTE_LABELS[verdict],
+                      f'<span class="rate-words">{esc(entry["note"])}</span>'))
+    rows = "".join(f"<dt>{label}</dt><dd>{value}</dd>" for label, value in facts)
+    return head + (f'<dl class="facts">{rows}</dl>' if rows else "")
+
+
+def rating_section(o: dict, entry: dict | None) -> str:
+    """Your rating (owner's brief, 30 Nov): Placed right and Placed wrong, each
+    opening its own short form, and once he has rated the role, his rating
+    with Change, which opens the same two again. entry is his latest rating of
+    the role, or None. A role Radar has not scored has no placing, so no
+    section.
+
+    The section carries the role's id and the mark of what the pane shows
+    (role_ratings.mark of the snapshot), which a save sends back, so what is
+    kept is what he rated. Changing a rating starts from the one on file: its
+    form is filled in as he left it. Nothing here changes the role.
+    """
+    if not o.get("tier"):
+        return ""
+    import role_ratings as rr
+    oid = int(o["id"])
+    was = entry["verdict"] if entry else None
+    note = {v: (entry.get("note") or "") if was == v else "" for v in (rr.UP, rr.DOWN)}
+    wrong = set(entry.get("wrong") or []) if was == rr.DOWN else set()
+    belongs = {entry.get("belongs")} if was == rr.DOWN else set()
+
+    def thumb(verdict: str) -> str:
+        return (f'<button type="button" class="btn btn-secondary" data-rate="{verdict}" '
+                f'aria-expanded="false" aria-controls="rate-{verdict}">'
+                f'{_line_icon(THUMBS[verdict])}{rr.VERDICT_WORDS[verdict]}</button>')
+
+    def words(verdict: str) -> str:
+        return (f'<div class="ar-field"><label for="rate-{verdict}-note">'
+                f'{rr.NOTE_LABELS[verdict]}</label>'
+                f'<textarea class="ar-in rate-note" id="rate-{verdict}-note" name="note" '
+                f'rows="3" maxlength="{rr.NOTE_MAX}">{esc(note[verdict])}</textarea></div>')
+
+    save = '<div class="rate-acts"><button type="submit" class="ar-go">Save</button></div>'
+    up = (f'<form class="rate-form" id="rate-up" data-verdict="up" hidden novalidate>'
+          f'{words(rr.UP)}{save}</form>')
+    down = (
+        '<form class="rate-form" id="rate-down" data-verdict="down" hidden novalidate>'
+        '<fieldset class="ar-field" aria-describedby="rate-wrong-err"><legend>What was wrong</legend>'
+        f'<div class="seg-row">{_rate_pills("wrong", rr.WRONG, wrong)}</div>'
+        '<p class="ar-err" id="rate-wrong-err" data-err="wrong" aria-live="polite"></p></fieldset>'
+        '<fieldset class="ar-field"><legend>Where it belongs</legend>'
+        f'<div class="seg-row">{_rate_pills("belongs", rr.BELONGS, belongs)}</div></fieldset>'
+        f'{words(rr.DOWN)}{save}</form>')
+    edit = (f'<div class="rate-edit" id="rate-edit"{" hidden" if entry else ""}>'
+            '<div class="rate-choice" role="group" aria-labelledby="rating-heading">'
+            f'{thumb(rr.UP)}{thumb(rr.DOWN)}</div>{up}{down}</div>')
+    saved = ""
+    if entry:
+        saved = (f'<div class="rate-saved">{rating_saved_html(entry)}'
+                 '<button type="button" class="btn btn-secondary" data-rate-change '
+                 'aria-expanded="false" aria-controls="rate-edit">Change</button></div>')
+    body = (f'<div class="rate-box" data-id="{oid}" data-shown="{esc(rr.mark(rr.snapshot(o)))}"'
+            f'{" data-rated=" + chr(34) + esc(was) + chr(34) if was else ""}>{saved}{edit}</div>')
+    return pane_section("rating", "Your rating", body, "thumb-up", cls="rating")
 
 
 def _state_words(o: dict, view: str, now: str) -> str:
@@ -1326,9 +1491,22 @@ def open_advert_words(o: dict) -> str:
 
 
 def nav_ids(model: dict, view: str, face: dict) -> tuple:
-    """The previous and next role in the view's order, by row id."""
+    """The previous and next role in the view's order, by row id. In Not yet
+    rated a role rated a moment ago has left the list, and its neighbours are
+    the unrated roles either side of where it sits among the open roles, so
+    Next goes on down the list from it."""
     lst = model["lists"].get(view) or []
     keys = [role_key(o) for o in lst]
+    if view == "unrated" and role_key(face) not in keys:
+        order = model["lists"]["open"]
+        placed = [role_key(o) for o in order]
+        if role_key(face) not in placed:
+            return None, None
+        at, left = placed.index(role_key(face)), set(keys)
+        before = [o for o in order[:at] if role_key(o) in left]
+        after = [o for o in order[at + 1:] if role_key(o) in left]
+        return (int(before[-1]["id"]) if before else None,
+                int(after[0]["id"]) if after else None)
     try:
         i = keys.index(role_key(face))
     except ValueError:
@@ -1338,10 +1516,15 @@ def nav_ids(model: dict, view: str, face: dict) -> tuple:
     return prev_id, next_id
 
 
-def role_inner_html(data: dict, model: dict, face: dict, view: str) -> str:
+def role_inner_html(data: dict, model: dict, face: dict, view: str,
+                    page_view: str | None = None) -> str:
     """The role pane for one role: its header with the actions, then the lead
-    line, Score, Reasons, Asks, Details, the company and the advert."""
+    line, Score, Your rating, Reasons, Asks, Details, the company and the
+    advert. view is the view the role sits in, which decides its actions.
+    page_view is the view the page shows: in Not yet rated an open role's
+    Previous, Next and Back to Jobs follow that list."""
     now = model["now"]
+    nav_view = "unrated" if page_view == "unrated" and view == "open" else view
     oid = int(face["id"])
     title = face.get("title") or "Untitled role"
     reasons = radar_common.score_reasons(face.get("score_reasons"), face.get("scored_at"))
@@ -1369,7 +1552,7 @@ def role_inner_html(data: dict, model: dict, face: dict, view: str) -> str:
                    f'{esc(open_advert_words(face))}<span class="visually-hidden"> (opens in a new tab)'
                    '</span></a>'
                    if link else "")
-    prev_id, next_id = nav_ids(model, view, face)
+    prev_id, next_id = nav_ids(model, nav_view, face)
 
     def step(target, label, rel, arrow):
         # An arrow, named in words for a screen reader and on hover.
@@ -1377,11 +1560,11 @@ def role_inner_html(data: dict, model: dict, face: dict, view: str) -> str:
             return (f'<span class="btn btn-secondary prevnext pn-{rel} is-disabled" role="link" '
                     f'aria-disabled="true" aria-label="{label}" title="{label}">'
                     f'{_use(arrow, 16)}</span>')
-        return (f'<a class="btn btn-secondary prevnext pn-{rel}" href="{role_url(target, view, model["loc"])}" '
+        return (f'<a class="btn btn-secondary prevnext pn-{rel}" href="{role_url(target, nav_view, model["loc"])}" '
                 f'rel="{rel}" data-step="{rel}" data-id="{target}" aria-label="{label}" '
                 f'title="{label}">{_use(arrow, 16)}</a>')
 
-    back = (f'<a class="link back" href="/jobs{view_query(view if view != "retired" else "open", model["loc"])}" '
+    back = (f'<a class="link back" href="/jobs{view_query(nav_view if view != "retired" else "open", model["loc"])}" '
             'data-back>Back to Jobs</a>')
     lead = pane_lead(face)
     lead_html = f'<p class="lead-line">{esc(lead)}</p>' if lead else ""
@@ -1396,6 +1579,7 @@ def role_inner_html(data: dict, model: dict, face: dict, view: str) -> str:
             f'{step(prev_id, "Previous job", "prev", "ic-left")}{step(next_id, "Next job", "next", "ic-right")}'
             f'</div></div>{actions_html(face, view)}{lead_html}</header>')
     body = [score_html(face),
+            rating_section(face, (data.get("ratings") or {}).get(role_key(face))),
             reasons_section(face, reasons, hits, quotes),
             asks_section(face, view),
             details_section(data, face, view, now)]
@@ -1423,12 +1607,16 @@ def role_payload(data: dict, model: dict, item_id: int, view: str) -> dict | Non
     # The pane is drawn for the view the role is in, whatever the page shows,
     # so its actions are the ones that role can take.
     shown = where
-    return {"id": int(face["id"]), "key": role_key(face),
+    key = role_key(face)
+    return {"id": int(face["id"]), "key": key,
             "tier": face.get("tier") or "", "view": shown,
             "title": face.get("title") or "Untitled role",
             "unread": bool(face.get("_unread")),
+            # Whether the role is a row of the list the page shows: in Not yet
+            # rated a role rated already is not.
+            "listed": any(role_key(o) == key for o in model["lists"].get(view) or []),
             "url": role_url(face["id"], view, model["loc"]),
-            "html": role_inner_html(data, model, face, shown)}
+            "html": role_inner_html(data, model, face, shown, page_view=view)}
 
 
 def queue_payload(model: dict, view: str, current_key: str | None,
@@ -1437,14 +1625,18 @@ def queue_payload(model: dict, view: str, current_key: str | None,
             "stamp": model["stamp"], "new": model["new"]}
 
 
-def reading_payload(model: dict, current_key: str | None) -> dict:
-    return {"html": rows_html(model["tiers"]["reading"], "open", current_key,
-                              model["now"], model["loc"])}
+def reading_payload(model: dict, current_key: str | None, view: str = "open") -> dict:
+    """The Reading rows of the view the page shows: every open one, or in Not
+    yet rated the ones with no rating."""
+    view = view if view in TIERED_VIEWS else "open"
+    faces = model["unrated"]["reading"] if view == "unrated" else model["tiers"]["reading"]
+    return {"html": rows_html(faces, view, current_key, model["now"], model["loc"])}
 
 
 def show_menu_html(model: dict, view: str) -> str:
     totals = model["totals"]
     counts = {"open": model["open_total"] - totals["filtered"] - len(model["unscored"]),
+              "unrated": totals["unrated"],
               "acknowledged": totals["acknowledged"],
               "filtered": totals["filtered"],
               "applied": model["applied_open"]}
@@ -1497,7 +1689,7 @@ def render(data: dict, config: dict, db_label: str, selected: int | None = None,
     queue = queue_inner_html(model, view, current_key, reading)
     if face is not None:
         role_cls = "role role-detail"
-        role = role_inner_html(data, model, face, shown)
+        role = role_inner_html(data, model, face, shown, page_view=view)
         label = 'aria-labelledby="role-title"'
         title = f"{face.get('title') or 'Untitled role'}, Jobs, MedTech Radar"
     else:
@@ -1830,6 +2022,25 @@ mark{background:transparent;color:inherit;text-decoration:underline;text-decorat
 mark:target{background:var(--accent-tint);text-decoration-thickness:2px}
 .advert-unread{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px}
 .advert-unread p{color:var(--text-2)}
+/* Your rating (owner's brief, 30 Nov): two buttons, each with its thumb in the
+   page's purple, and the form the chosen one opens. The fields, the pills and
+   Save are Add a role's (add_role_page.CSS), the facts are Details'. The text
+   box is that field at a few lines' height, named through its form so the
+   rule holds whichever sheet comes last. */
+.rate-choice{display:flex;flex-wrap:wrap;gap:8px}
+.rate-choice .btn svg,.rate-verdict svg{flex:none;color:var(--group-jobs)}
+.rate-choice .btn[aria-expanded="true"]{border-color:var(--group-jobs);background:rgb(var(--group-jobs-rgb) / .16)}
+.rate-form{display:flex;flex-direction:column;gap:16px;margin-top:16px}
+.rate-form[hidden],.rate-edit[hidden]{display:none}
+.rate-form .rate-note{height:auto;min-height:80px;padding:8px 12px;resize:vertical;font:400 14px/20px var(--font-sans)}
+.rate-acts{display:flex}
+.rate-saved{display:flex;flex-direction:column;align-items:flex-start;gap:12px}
+.rate-saved .facts{align-self:stretch}
+.rate-verdict{display:flex;align-items:center;gap:8px;font-weight:600}
+.rate-when{font-weight:400;color:var(--text-2)}
+.rate-words{white-space:pre-wrap;overflow-wrap:anywhere}
+.rate-saved + .rate-edit{margin-top:16px;padding-top:16px;border-top:1px solid var(--border-subtle)}
+@media (pointer:coarse){.rate-form .rate-note{font-size:16px;line-height:24px}}
 .no-selection{padding:12px 16px 24px}
 .no-selection > p{max-width:72ch;color:var(--text-2)}
 .toast{position:fixed;left:50%;bottom:16px;z-index:30;transform:translateX(-50%);display:flex;align-items:center;gap:12px;max-width:min(560px,calc(100vw - 32px));padding:8px 8px 8px 16px;background:var(--surface-sunken);border:1px solid var(--border-strong);border-radius:var(--radius-4);box-shadow:var(--shadow-overlay)}
@@ -1932,6 +2143,8 @@ JOBS_SCRIPT = """
   if (!app) return;
   var state = JSON.parse(app.dataset.state);
   var view = state.view;
+  // The views that list the open roles under their tiers.
+  var tiered = view === 'open' || view === 'unrated';
   var loc = state.loc || [];
   var LOCS = ['local', 'uk', 'europe', 'elsewhere', 'remote'];
   var qs = '', amp = '';
@@ -2061,7 +2274,7 @@ JOBS_SCRIPT = """
       try { saved = localStorage.getItem(FOLD_KEY[tier]); } catch (e) {}
       if (saved === null) return;
       var open = saved === '1';
-      if (!open && current && current.tier === tier && view === 'open') return;
+      if (!open && current && current.tier === tier && tiered) return;
       if (open === rows.hidden) setFold(tier, open, false);
     });
   }
@@ -2087,7 +2300,7 @@ JOBS_SCRIPT = """
       var n = row.querySelector('.r-new');
       if (n) n.remove();
     }
-    var group = queue.querySelector('.group[data-tier="' + (view === 'open' ? info.tier : view) + '"] .group-new');
+    var group = queue.querySelector('.group[data-tier="' + (tiered ? info.tier : view) + '"] .group-new');
     if (group) {
       var left = Math.max(0, Number(group.dataset.new || 0) - 1);
       group.dataset.new = left;
@@ -2129,7 +2342,10 @@ JOBS_SCRIPT = """
     app.dataset.view = 'role';
     document.title = j.title + ', Jobs, MedTech Radar';
     var row = rowFor(j.key);
-    var ready = (!row && view === 'open' && j.tier === 'reading') ? setReading(true) : Promise.resolve();
+    // A Reading role opens its group to show its row. In Not yet rated only a
+    // role still in the list has one.
+    var ready = (!row && j.tier === 'reading' && (view === 'open' || (view === 'unrated' && j.listed)))
+      ? setReading(true) : Promise.resolve();
     ready.then(function () { markCurrent(j.key, !!opts.focusRow && !narrow.matches); });
     if (narrow.matches) {
       // One screen at a time: the role replaces the list, so focus goes to
@@ -2358,10 +2574,107 @@ JOBS_SCRIPT = """
   }
   undoBtn.addEventListener('click', undoLast);
 
+  // ---- your rating: Placed right or Placed wrong, each with its own form.
+  // A rating is kept beside the role and changes nothing on it.
+  function openRating(box, verdict) {
+    if (!box) return;
+    box.querySelectorAll('[data-rate]').forEach(function (b) {
+      var on = b.dataset.rate === verdict;
+      b.setAttribute('aria-expanded', String(on));
+      var form = document.getElementById(b.getAttribute('aria-controls'));
+      if (form) form.hidden = !on;
+    });
+  }
+  role.addEventListener('change', function (e) {
+    var t = e.target;
+    if (!t.form || !t.form.matches('.rate-form')) return;
+    // Where it belongs takes one pill at most, and none is an answer too.
+    if (t.name === 'belongs' && t.checked) {
+      t.form.querySelectorAll('input[name="belongs"]').forEach(function (o) { if (o !== t) o.checked = false; });
+    }
+    if (t.name === 'wrong') {
+      var err = t.form.querySelector('[data-err="wrong"]');
+      if (err) err.textContent = '';
+    }
+  });
+  role.addEventListener('submit', function (e) {
+    var form = e.target.closest('.rate-form');
+    if (!form) return;
+    e.preventDefault();
+    saveRating(form);
+  });
+  function saveRating(form) {
+    var box = form.closest('.rate-box');
+    var id = Number(box.dataset.id);
+    var verdict = form.dataset.verdict;
+    var wrong = Array.prototype.map.call(form.querySelectorAll('input[name="wrong"]:checked'),
+                                         function (i) { return i.value; });
+    var belongs = form.querySelector('input[name="belongs"]:checked');
+    if (verdict === 'down' && !wrong.length) {
+      var err = form.querySelector('[data-err="wrong"]');
+      if (err) err.textContent = 'Nothing is marked wrong yet.';
+      var first = form.querySelector('input[name="wrong"]');
+      if (first) first.focus();
+      return;
+    }
+    var btn = form.querySelector('[type="submit"]');
+    btn.disabled = true;
+    btn.setAttribute('aria-busy', 'true');
+    function settle() { btn.disabled = false; btn.removeAttribute('aria-busy'); }
+    fetch('/rate', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                     body: JSON.stringify({ id: id, verdict: verdict, wrong: wrong,
+                                            belongs: belongs ? belongs.value : null,
+                                            note: form.querySelector('textarea').value,
+                                            shown: box.dataset.shown }) })
+      .then(function (r) { return r.json().catch(function () {
+        return { ok: false, note: 'No usable answer came back, so that may not have saved. Reload to check.' };
+      }); })
+      .then(function (j) {
+        settle();
+        var here = current && current.id === id;
+        if (!j || j.ok === false) {
+          say((j && j.note) || 'That did not save. Try again.', true);
+          // Radar has scored the role again since the pane was drawn, so the
+          // pane is drawn again as the role stands now.
+          if (j && j.stale && here) select(id, { push: false });
+          return;
+        }
+        say('Rating saved' + (here && current.title ? ': ' + current.title : '') + '.');
+        var section = box.closest('.rating');
+        if (section && j.html && here) {
+          section.outerHTML = j.html;
+          var change = role.querySelector('[data-rate-change]');
+          if (change) change.focus({ preventScroll: true });
+        }
+        // In Not yet rated the role leaves the list, and the pane stays on it.
+        if (view === 'unrated') refreshQueue();
+      }, function () {
+        settle();
+        say('No usable answer came back, so that may not have saved. Reload to check.', true);
+      });
+  }
+
   // ---- clicks
   document.addEventListener('click', function (e) {
     if (e.defaultPrevented || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
     var a = e.target.closest('a');
+    var rateBtn = e.target.closest('[data-rate]');
+    if (rateBtn && role.contains(rateBtn)) {
+      // The thumb pressed again closes its form.
+      openRating(rateBtn.closest('.rate-box'),
+                 rateBtn.getAttribute('aria-expanded') === 'true' ? null : rateBtn.dataset.rate);
+      return;
+    }
+    var changeBtn = e.target.closest('[data-rate-change]');
+    if (changeBtn && role.contains(changeBtn)) {
+      // Change opens the two thumbs again, on the rating on file.
+      var rateBox = changeBtn.closest('.rate-box');
+      var opening = changeBtn.getAttribute('aria-expanded') !== 'true';
+      changeBtn.setAttribute('aria-expanded', String(opening));
+      document.getElementById('rate-edit').hidden = !opening;
+      openRating(rateBox, opening ? rateBox.dataset.rated : null);
+      return;
+    }
     var actBtn = e.target.closest('[data-act]');
     if (actBtn && role.contains(actBtn)) {
       e.preventDefault();

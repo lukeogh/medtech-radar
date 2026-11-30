@@ -13,7 +13,7 @@
 <link rel="icon" href="data:image/svg+xml,
 <svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%2314161a'/><circle cx='16' cy='21' r='7' fill='%23f2efe8'/><rect x='0' y='21' width='32' height='11' fill='%2314161a'/><rect x='4' y='21' width='24' height='1.6' rx='0.8' fill='%237db4e8'/></svg>">
 
-<style>/* style ffa80cfdfeea, 43075 chars */</style>
+<style>/* style 1e9daede65f4, 44419 chars */</style>
 </head>
 
 <body>
@@ -74,6 +74,7 @@
 <svg width="16" height="16" aria-hidden="true" focusable="false"><use href="#ic-down"></use></svg></button>
 <ul class="show-list" id="show-list" hidden>
 <li><a href="/jobs" aria-current="page">Open roles <span class="chip-count">31</span></a></li>
+<li><a href="/jobs?show=unrated">Not yet rated <span class="chip-count">30</span></a></li>
 <li><a href="/jobs?show=acknowledged">Acknowledged <span class="chip-count">1</span></a></li>
 <li><a href="/jobs?show=filtered">Filtered <span class="chip-count">4</span></a></li>
 <li><a href="/jobs?show=applied">Applied <span class="chip-count" data-applied-count>7</span></a></li></ul></div>
@@ -178,6 +179,55 @@
 <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><polyline points="5,10.5 8.5,14 15,6.5"/></svg></span><span class="gate-name">Location</span><span class="gate-status is-pos">Passes</span><span class="gate-note">Guildford, two days a week on site.</span></div>
 <div class="gate gate-rate is-cau gate-glow"><span class="gate-chip is-cau" aria-hidden="true">
 <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M7.6 7.6a2.4 2.4 0 1 1 3.5 2.1c-.7.4-1.1.9-1.1 1.7"/><circle cx="10" cy="14.8" r="0.7" fill="currentColor"/></svg></span><span class="gate-name">Rate</span><span class="gate-status is-cau">Not stated</span><span class="gate-note">No figure in the advert. That&#x27;s your first question.</span></div></div></div></section>
+<section class="psec rating" aria-labelledby="rating-heading">
+<header class="sec-head"><span class="gchip g-jobs" aria-hidden="true">
+<svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6.5 9v7.5h-2a1 1 0 0 1-1-1V10a1 1 0 0 1 1-1z"/><path d="M6.5 9l3-5.5a1.8 1.8 0 0 1 1.8 2.1L10.8 8H15a1.5 1.5 0 0 1 1.5 1.8l-1 5.4a1.6 1.6 0 0 1-1.6 1.3H6.5"/></svg></span>
+<h3 class="sec-title" id="rating-heading">Your rating</h3></header>
+<div class="pcard g-jobs glow-faint">
+<div class="rate-box" data-id="3" data-shown="0b74095fed0e">
+<div class="rate-edit" id="rate-edit">
+<div class="rate-choice" role="group" aria-labelledby="rating-heading">
+<button type="button" class="btn btn-secondary" data-rate="up" aria-expanded="false" aria-controls="rate-up">
+<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6.5 9v7.5h-2a1 1 0 0 1-1-1V10a1 1 0 0 1 1-1z"/><path d="M6.5 9l3-5.5a1.8 1.8 0 0 1 1.8 2.1L10.8 8H15a1.5 1.5 0 0 1 1.5 1.8l-1 5.4a1.6 1.6 0 0 1-1.6 1.3H6.5"/></svg>Placed right</button>
+<button type="button" class="btn btn-secondary" data-rate="down" aria-expanded="false" aria-controls="rate-down">
+<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><g transform="translate(0 20) scale(1 -1)"><path d="M6.5 9v7.5h-2a1 1 0 0 1-1-1V10a1 1 0 0 1 1-1z"/><path d="M6.5 9l3-5.5a1.8 1.8 0 0 1 1.8 2.1L10.8 8H15a1.5 1.5 0 0 1 1.5 1.8l-1 5.4a1.6 1.6 0 0 1-1.6 1.3H6.5"/></g></svg>Placed wrong</button></div>
+<form class="rate-form" id="rate-up" data-verdict="up" hidden novalidate>
+<div class="ar-field">
+<label for="rate-up-note">Why it suits you</label>
+<textarea class="ar-in rate-note" id="rate-up-note" name="note" rows="3" maxlength="2000"></textarea></div>
+<div class="rate-acts">
+<button type="submit" class="ar-go">Save</button></div></form>
+<form class="rate-form" id="rate-down" data-verdict="down" hidden novalidate>
+<fieldset class="ar-field" aria-describedby="rate-wrong-err">
+<legend>What was wrong</legend>
+<div class="seg-row">
+<label class="seg">
+<input type="checkbox" name="wrong" value="sector"><span>Sector</span></label>
+<label class="seg">
+<input type="checkbox" name="wrong" value="cv"><span>CV match</span></label>
+<label class="seg">
+<input type="checkbox" name="wrong" value="location"><span>Location</span></label>
+<label class="seg">
+<input type="checkbox" name="wrong" value="rate"><span>Rate</span></label>
+<label class="seg">
+<input type="checkbox" name="wrong" value="not_wanted"><span>Scored right, not a role I want</span></label></div>
+<p class="ar-err" id="rate-wrong-err" data-err="wrong" aria-live="polite"></p></fieldset>
+<fieldset class="ar-field">
+<legend>Where it belongs</legend>
+<div class="seg-row">
+<label class="seg">
+<input type="checkbox" name="belongs" value="top"><span>Top prospects</span></label>
+<label class="seg">
+<input type="checkbox" name="belongs" value="question"><span>One question away</span></label>
+<label class="seg">
+<input type="checkbox" name="belongs" value="reading"><span>Reading</span></label>
+<label class="seg">
+<input type="checkbox" name="belongs" value="not_for_me"><span>Not for me</span></label></div></fieldset>
+<div class="ar-field">
+<label for="rate-down-note">Why</label>
+<textarea class="ar-in rate-note" id="rate-down-note" name="note" rows="3" maxlength="2000"></textarea></div>
+<div class="rate-acts">
+<button type="submit" class="ar-go">Save</button></div></form></div></div></div></section>
 <section class="psec" aria-labelledby="reasons-heading">
 <header class="sec-head"><span class="gchip g-jobs" aria-hidden="true">
 <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M5.5 14.5c0-3.4 1.2-5.6 3.8-7"/><path d="M11.5 14.5c0-3.4 1.2-5.6 3.8-7"/><circle cx="6.5" cy="14" r="1.6"/><circle cx="12.5" cy="14" r="1.6"/></svg></span>
@@ -382,6 +432,6 @@
 </dialog>
 </div>
 
-<script>/* script 44c167f9660d, 32899 chars */</script>
+<script>/* script 7d5e7e392513, 37680 chars */</script>
 </body>
 </html>

@@ -36,11 +36,13 @@ the same commit as the change that moved them:
 | home-done | `/?show=done` |
 | jobs-open | `/jobs` |
 | jobs-reading-open | `/jobs?reading=1` |
+| jobs-unrated | `/jobs?show=unrated`, the open roles with no rating of the owner's |
 | jobs-applied-list | `/jobs?show=applied&layout=list` |
 | jobs-applied-board | `/jobs?show=applied` |
 | jobs-acknowledged | `/jobs?show=acknowledged` |
 | jobs-filtered | `/jobs?show=filtered` |
 | role-top, role-question, role-reading, role-filtered, role-applied | `/jobs/<id>`, one role pane per tier, and an applied role |
+| role-rated | `/jobs/<id>`, the one role the sample rates, placed wrong, with its saved rating |
 | prepare | `/prepare/<id>`, the top role with the stored advert |
 | insights | `/insights` |
 | insights-story | `/insights/story/<id>`, the first story the front page links |
