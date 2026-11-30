@@ -306,10 +306,11 @@ _MIGRATIONS = (
     ("opportunities", "upwork_fee", "REAL"),
     # Read the advert first (30 Nov). Location is judged only once the advert's
     # full description has been read and scored, and location_stated says what
-    # that read found: 1 when the advert says where or how often the work is
-    # done, 0 when it says nothing about it, which is not stated and never a
-    # fail. NULL on a card score and on every score made before this, the
-    # honest answer for a Location nobody judged from the advert.
+    # that read found: 0 when Location is not stated, which is never a fail,
+    # because the advert says nothing about where or how often the work is
+    # done, or gives an office in London no number of days to count; 1 when
+    # it gave Location a verdict. NULL on a card score and on every score made
+    # before this, the honest answer for a Location nobody judged from the advert.
     ("opportunities", "location_stated", "INTEGER"),
     # The automatic read (auto_read.py). auto_read is waiting when the inbox
     # queued a new role whose card passed Sector and CV match, trying while the

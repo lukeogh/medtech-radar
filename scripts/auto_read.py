@@ -92,10 +92,13 @@ def reads_today(conn, now: str | None = None) -> int:
 
 
 def waiting_rows(conn) -> list[dict]:
-    """The open, not applied roles waiting, oldest first."""
+    """The open, not applied roles waiting, oldest first, that still pass
+    Sector and CV match and are not in Reading or Filtered: a role a re-sort
+    has moved since it was queued waits where it is and is not read."""
     return [dict(r) for r in conn.execute(
         "SELECT id, title, company, source_url, description_text, first_seen"
-        " FROM opportunities WHERE auto_read = ? AND " + OPEN_SQL
+        " FROM opportunities WHERE auto_read = ? AND gate_sector = 1 AND gate_cv = 1"
+        " AND tier IN ('top', 'question') AND " + OPEN_SQL
         + " AND " + rc.NOT_APPLIED_SQL + " ORDER BY first_seen, id", (WAITING,))]
 
 
@@ -267,8 +270,13 @@ def run(db_path: Path | None = None, config: dict | None = None,
            "left": 0, "cap": cap, "today": 0, "stopped": None, "notes": [],
            "items": []}
     conn = rc.get_db(db_path)
+    # The inbox holds the write lock for a whole email, so the reader's own
+    # writes wait for it as Prepare application's do, not five seconds.
+    conn.execute(f"PRAGMA busy_timeout={int(WRITE_WAIT_SECONDS * 1000)}")
     owner = f"{os.getpid()}-{random.randrange(1 << 30)}"
+    leased = False
     try:
+        _settle_stale(conn, out)
         rows = waiting_rows(conn) if ids is None else listed_rows(conn, ids)
         out["waiting"] = len(rows)
         if not rows:
@@ -277,72 +285,139 @@ def run(db_path: Path | None = None, config: dict | None = None,
             out["left"] = len(rows)
             out["notes"].append("another automatic read is working, the rest wait")
             return out
-        try:
-            for index, row in enumerate(rows):
-                today = reads_today(conn)
-                out["today"] = today
-                if today >= cap:
-                    out["left"] += len(rows) - index
-                    note = (f"the day's cap of {cap} automatic reads was reached, "
-                            f"{len(rows) - index} left waiting for the next run")
-                    out["notes"].append(note)
-                    out["stopped"] = "cap"
-                    _log(note)
+        leased = True
+        for index, row in enumerate(rows):
+            try:
+                if _read_one(conn, row, index, rows, out, prepare, db_path, config,
+                             sleep, owner, cap):
                     break
-                needs_fetch = not (row.get("description_text") or "").strip()
-                if needs_fetch and rc.mock_mode_active() and _real_fetch():
-                    out["left"] += 1
-                    continue
-                if not _claim(conn, row["id"]):
-                    continue
-                take_lease(conn, owner)
-                out["taken"] += 1
-                if needs_fetch:
-                    _space(conn, sleep)
+            except Exception as err:  # noqa: BLE001  a database that stays busy, a crash
+                # The run stops. The role taken is failed, never left trying,
+                # and the rest wait for the next run.
+                why = f"the read stopped ({type(err).__name__})"
+                _log(f"id {row['id']}: {why}: {err}")
                 try:
-                    result = prepare(row["id"], db_path, config)
-                    if result.get("outcome") == "score_held":
-                        # Paid for and parked in this process because the
-                        # database was busy: one more call stores it free.
-                        result = prepare(row["id"], db_path, config)
-                except Exception as err:  # noqa: BLE001  one role never stops the rest
-                    result = {"ok": True, "outcome": "score_failed", "notices": [
-                        {"text": f"the read raised {type(err).__name__}"}]}
-                if result.get("fetched"):
-                    _fetched(conn)
-                state, why, stop = outcome_of(result)
-                if state == FAILED and result.get("outcome") == "score_held":
-                    why = "the score was paid for but the database stayed busy"
-                _mark(conn, row["id"], state, why)
-                out[state if state in (READ, FAILED, SKIPPED) else "left"] += 1
-                out["items"].append({"id": row["id"], "state": state, "why": why,
-                                     "fetched": bool(result.get("fetched")),
-                                     "tier_move": result.get("tier_move")})
-                if state == FAILED:
-                    _log(f"id {row['id']} not read: {why}")
-                if stop:
-                    out["left"] += len(rows) - index - 1
-                    out["stopped"] = "429" if "429" in (why or "") else "network"
-                    out["notes"].append(f"stopped after id {row['id']}: {why}")
-                    break
-        finally:
-            release_lease(conn, owner)
-        _record(conn, out, workflow)
+                    if _held_by_reader(conn, row["id"]):
+                        _mark(conn, row["id"], FAILED, why)
+                        out["failed"] += 1
+                        out["items"].append({"id": row["id"], "state": FAILED, "why": why,
+                                             "fetched": False, "tier_move": None})
+                except Exception:  # noqa: BLE001  a stale claim is settled next run
+                    pass
+                out["left"] += len(rows) - index - 1
+                out["stopped"] = "error"
+                out["notes"].append(f"stopped at id {row['id']}: {why}")
+                break
         return out
     finally:
-        conn.close()
+        try:
+            if leased:
+                release_lease(conn, owner)
+            try:
+                out["today"] = reads_today(conn)
+            except Exception:  # noqa: BLE001  the count is for the record only
+                pass
+            _record(conn, out, workflow)
+        finally:
+            conn.close()
+
+
+# A role taken longer ago than this whose read never finished, a process
+# killed or a crash, is settled as failed by the next run, never read again.
+STALE_TRYING_SECONDS = 2 * 3600
+WRITE_WAIT_SECONDS = 90
+
+
+def _settle_stale(conn, out: dict) -> None:
+    """Roles left trying by a run that never finished are failed, once."""
+    cutoff = _later(-STALE_TRYING_SECONDS)
+    stale = [r[0] for r in conn.execute(
+        "SELECT id FROM opportunities WHERE auto_read = ? AND auto_read_at < ?",
+        (TRYING, cutoff))]
+    if not stale:
+        return
+    rc.begin_write(conn)
+    conn.executemany(
+        "UPDATE opportunities SET auto_read = ?, auto_read_note = ?"
+        " WHERE id = ? AND auto_read = ?",
+        [(FAILED, "the read did not finish", oid, TRYING) for oid in stale])
+    conn.commit()
+    out["settled"] = len(stale)
+    out["notes"].append(f"{len(stale)} read left unfinished by an earlier run, failed")
+
+
+def _held_by_reader(conn, item_id: int) -> bool:
+    row = conn.execute("SELECT auto_read FROM opportunities WHERE id = ?",
+                       (item_id,)).fetchone()
+    return bool(row) and row[0] == TRYING
+
+
+def _read_one(conn, row: dict, index: int, rows: list, out: dict, prepare,
+              db_path, config: dict, sleep, owner: str, cap: int) -> bool:
+    """One role through the reader. True when the run stops after it."""
+    today = reads_today(conn)
+    out["today"] = today
+    if today >= cap:
+        out["left"] += len(rows) - index
+        note = (f"the day's cap of {cap} automatic reads was reached, "
+                f"{len(rows) - index} left waiting for the next run")
+        out["notes"].append(note)
+        out["stopped"] = "cap"
+        _log(note)
+        return True
+    needs_fetch = not (row.get("description_text") or "").strip()
+    if needs_fetch and rc.mock_mode_active() and _real_fetch():
+        out["left"] += 1
+        return False
+    if not _claim(conn, row["id"]):
+        return False
+    take_lease(conn, owner)
+    out["taken"] += 1
+    if needs_fetch:
+        _space(conn, sleep)
+    try:
+        result = prepare(row["id"], db_path, config, by_reader=True)
+        if result.get("outcome") == "score_held" or result.get("held"):
+            # Paid for, or fetched, and parked in this process because the
+            # database was busy: one more call stores it, with no second
+            # fetch and no second model call.
+            result = prepare(row["id"], db_path, config, by_reader=True)
+    except Exception as err:  # noqa: BLE001  one role never stops the rest
+        result = {"ok": True, "outcome": "score_failed", "notices": [
+            {"text": f"the read raised {type(err).__name__}"}]}
+    if result.get("fetched"):
+        _fetched(conn)
+    state, why, stop = outcome_of(result)
+    if result.get("held") or result.get("outcome") == "score_held":
+        # Still parked: the next run takes it again, the work held in
+        # this process is lost with it.
+        state, why, stop = WAITING, None, False
+    _mark(conn, row["id"], state, why)
+    out[state if state in (READ, FAILED, SKIPPED) else "left"] += 1
+    out["items"].append({"id": row["id"], "state": state, "why": why,
+                         "fetched": bool(result.get("fetched")),
+                         "tier_move": result.get("tier_move")})
+    if state == FAILED:
+        _log(f"id {row['id']} not read: {why}")
+    if stop:
+        out["left"] += len(rows) - index - 1
+        out["stopped"] = "429" if "429" in (why or "") else "network"
+        out["notes"].append(f"stopped after id {row['id']}: {why}")
+        return True
+    return False
 
 
 def _record(conn, out: dict, workflow: str = "autoread") -> None:
-    """One row in runs for a run that took a role or met the cap."""
-    if not out["taken"] and not out["stopped"]:
+    """One row in runs for a run that took a role, met the cap, stopped, or
+    settled a read an earlier run left unfinished."""
+    if not out["taken"] and not out["stopped"] and not out.get("settled"):
         return
     bits = [f"{out['read']} read", f"{out['failed']} failed"]
     if out["skipped"]:
         bits.append(f"{out['skipped']} skipped")
     if out["left"]:
         bits.append(f"{out['left']} waiting")
-    bits.append(f"cap {out['cap']}, {out['today'] + out['taken']} today")
+    bits.append(f"cap {out['cap']}, {out['today']} today")
     failed = [f"id {i['id']}: {i['why']}" for i in out["items"] if i["state"] == FAILED]
     note = ", ".join(bits) + (". " + " ".join(out["notes"]) if out["notes"] else "")
     if failed:
@@ -353,8 +428,8 @@ def _record(conn, out: dict, workflow: str = "autoread") -> None:
         rc.log_run(conn, workflow,
                    mode="mock" if rc.mock_mode_active() else "live",
                    items_in=out["taken"], items_new=out["read"], note=note[:1000],
-                   outcome="partial" if out["failed"] or out["stopped"] in ("429", "network")
-                   else "ok")
+                   outcome="partial" if out["failed"]
+                   or out["stopped"] in ("429", "network", "error") else "ok")
     except Exception as err:  # noqa: BLE001  a log line never costs a read
         _log(f"the run record was not written ({type(err).__name__})")
 

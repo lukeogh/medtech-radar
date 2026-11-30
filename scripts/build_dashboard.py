@@ -622,6 +622,12 @@ def source_link(url, text: str) -> str:
             f'{esc(text)}</a>')
 
 
+def _and_words(names: list) -> str:
+    """["sector", "CV", "location"] as "Sector, CV and location"."""
+    words = ", ".join(names[:-1]) + (" and " if len(names) > 1 else "") + names[-1]
+    return words[:1].upper() + words[1:]
+
+
 def rate_detail(o: dict) -> str:
     """The advert's own words on pay, verbatim and nothing else (J9). A role
     whose advert is not read yet says only what its card gives."""
@@ -885,13 +891,17 @@ def render_opportunity(o: dict, data: dict, i: int, acked: bool = False,
             gates = (("Failed " + ", ".join(failed) + ". " if failed
                       else "Sector and CV passed. ") + "Advert not read yet.")
         else:
-            gates = ("Failed " + ", ".join(failed) + "." if failed
-                     else "Sector, CV and location passed. Rate not stated."
-                     if o["tier"] == "top" and silent
-                     else "All four gates passed." if o["tier"] == "top"
-                     else "No gate failed.")
-            if failed and silent:
-                gates += " Rate not stated."
+            loc_silent = radar_common.gate_state(o, "location") == radar_common.NOT_STATED
+            unstated = [g for g, s in (("location", loc_silent), ("rate", silent)) if s]
+            if failed:
+                gates = "Failed " + ", ".join(failed) + "."
+                gates += "".join(f" {g.capitalize()} not stated." for g in unstated)
+            elif o["tier"] == "top" and unstated:
+                passed = [g for g in ("sector", "CV", "location", "rate") if g not in unstated]
+                gates = (f"{_and_words(passed)} passed. "
+                         f"{_and_words(unstated)} not stated.")
+            else:
+                gates = "All four gates passed." if o["tier"] == "top" else "No gate failed."
         parts.append(labelled("Gates", gates))
     if show_basis:
         # The reasons the score gave and the words of the card or the
