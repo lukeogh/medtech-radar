@@ -339,7 +339,7 @@ def _settle_stale(conn, out: dict) -> None:
     rc.begin_write(conn)
     conn.executemany(
         "UPDATE opportunities SET auto_read = ?, auto_read_note = ?"
-        " WHERE id = ? AND auto_read = ?",
+        " WHERE id = ? AND auto_read = ? AND " + rc.NOT_APPLIED_SQL,
         [(FAILED, "the read did not finish", oid, TRYING) for oid in stale])
     conn.commit()
     out["settled"] = len(stale)

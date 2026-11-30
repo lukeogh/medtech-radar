@@ -759,6 +759,7 @@ OTHER_WRITERS = {
     # auto_read, auto_read_at, auto_read_note: the automatic read's own record
     ("scripts/auto_read.py", "_claim"),
     ("scripts/auto_read.py", "_mark"),
+    ("scripts/auto_read.py", "_settle_stale"),
 }
 
 
