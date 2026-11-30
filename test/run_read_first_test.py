@@ -604,8 +604,9 @@ def cap_and_spacing_checks(tmp: Path) -> None:
     states = [r[0] for r in conn.execute("SELECT auto_read FROM opportunities ORDER BY first_seen")]
     note = conn.execute("SELECT note FROM runs WHERE workflow = 'autoread'").fetchone()[0]
     conn.close()
-    check(states == ["read", "read", "waiting"] and "cap 2" in note and "left waiting" in note,
-          f"the oldest are read first, the cap is logged ({note!r})")
+    check(states == ["read", "read", "waiting"] and "cap 2, 2 today" in note
+          and "left waiting" in note,
+          f"the oldest are read first, the cap is logged, today counted once ({note!r})")
     check(len(waits) == 1 and 7.9 <= waits[0] <= 12.0,
           f"the second fetch waited the page checker's 8 to 12 seconds ({waits})")
     check(more["taken"] == 0 and more["stopped"] == "cap" and len(FETCHES) == 2,
@@ -825,6 +826,184 @@ def script_checks(tmp: Path) -> None:
           "a role in Reading is not read")
 
 
+# ------------------------------------------------- the review's findings
+
+def review_location_checks() -> None:
+    """The working pattern cases an independent review of the first cut found."""
+    monitoring = spec_score("Acme builds remote patient monitoring devices. Apply with your CV.",
+                            place="Manchester", gate_location=False,
+                            gate_location_note="Manchester office.")
+    check(state(monitoring, "location") == NS,
+          "a product that is remote monitoring is no working pattern: Location is Not "
+          "stated, never read as remote and never a fail")
+    based = spec_score("This role is office-based in London, five days a week.",
+                       work_pattern_quote="office based in London, five days a week",
+                       office_days=5)
+    check(based["gate_location"] == 0 and "office-based" in based["gate_location_note"],
+          "a scorer's quote that is not word for word gives way to code's reading of the "
+          "advert, and office-based five days a week fails")
+    hours = "Hybrid, 2 days a week in the London office, core office hours Monday to Friday 10-4."
+    two = spec_score(hours, work_pattern_quote=hours, office_days=2)
+    check(two["gate_location"] == 1 and "2 office days" in two["gate_location_note"],
+          "office hours Monday to Friday are hours, not five days in the office")
+    four = "In the office 4 days a week, working from home 1 day a week."
+    got = spec_score(four, work_pattern_quote=four, office_days=None)
+    check(got["gate_location"] == 0 and "4 office days" in got["gate_location_note"],
+          "in the office four days a week, home one: four office days, a fail")
+    first = "Remote-first, with occasional office-based team days."
+    got = spec_score(first, work_pattern_quote=first, office_days=None)
+    check(got["gate_location"] == 1, "remote-first with occasional office days is remote")
+    travel = "Two days a week in our Cambridge office with occasional travel to London."
+    got = spec_score(travel, place="London Area, United Kingdom", work_pattern_quote=travel,
+                     office_days=2, gate_location=False,
+                     gate_location_note="Cambridge is too far for two days.")
+    check(got["gate_location"] == 0 and "London, your most" not in got["gate_location_note"],
+          "an office the advert puts in Cambridge is not London, whatever the card's "
+          "place or a trip to London, and the scorer's verdict stands")
+    agreed = "Hybrid working in our London office, days to be agreed."
+    got = spec_score(agreed, work_pattern_quote=agreed, office_days=None)
+    check(got["gate_location"] is None and got["location_stated"] == 0
+          and state(got, "location") == NS and got["tier"] == "top",
+          "a London pattern with no number of office days is stored as Not stated, "
+          "not as Not judged")
+    archive = build_dashboard.render_opportunity(
+        {**got, "id": 1, "title": "Head of Software", "first_seen": "2026-11-29T09:00:00Z",
+         "red_flags": "[]"}, {"now": rc.now_iso()}, 1)
+    check("All four gates passed." not in archive
+          and re.search(r"Location(?: and rate)? not stated\.", archive),
+          "and the archive line says Location is not stated")
+
+
+def review_rate_checks() -> None:
+    rng = spec_score("Salary £105-125k per annum.", rate_quote="£105-125k per annum")
+    pay = rng["pay_from_description"]
+    check(pay and pay["pay_min"] == 105000 and pay["pay_max"] == 125000
+          and "the bottom is under it" not in rng["gate_rate_note"],
+          "£105-125k is £105,000 to £125,000, and the bottom is not said to be under the floor")
+    for words, currency in (("€120,000 per year", "EUR"), ("$180,000 per year", "USD")):
+        got = spec_score(f"Salary {words}.", rate_quote=words)
+        pay = got["pay_from_description"]
+        # With no exchange rate set the reason is the rate as written, the
+        # words conversion has always had (radar_common.rate_reason).
+        check(pay and pay["pay_currency"] == currency and pay["pay_period"] == "year"
+              and words.split(" per ")[0] in got["gate_rate_note"],
+              f"{words} is read with its currency, for the gate to convert as Settings says")
+    for words, period in (("Salary 95,000 - 110,000 per annum", "year"), ("550-650/day", "day")):
+        got = spec_score(f"{words}.", rate_quote=words)
+        pay = got["pay_from_description"]
+        check(pay and pay["pay_period"] == period and got["rate_stated"] == 1,
+              f"{words}, with no currency sign, is read as pounds and judged")
+    bonus = spec_score("A £15,000 joining bonus.", rate_quote="£15,000 joining bonus")
+    check(bonus["pay_from_description"] is None and state(bonus, "rate") == NS,
+          "a joining bonus is never taken for the pay")
+
+
+def review_reader_checks(tmp: Path) -> None:
+    import sqlite3 as _sqlite3
+    reset()
+    db = tmp / "review.sqlite"
+    rc.get_db(db).close()
+
+    def put(jid, title, **cols):
+        conn = sqlite3.connect(db)
+        row = {"url_hash": f"rv-{jid}", "first_seen": "2026-11-29T09:00:00Z",
+               "last_seen": "2026-11-29T09:00:00Z", "status": "new", "thread_type": "inbound",
+               "title": title, "company": "Veltrix Diagnostics", "location": "London",
+               "source_url": f"https://www.linkedin.com/comm/jobs/view/{jid}", "cv_match": 90,
+               "gate_sector": 1, "gate_cv": 1, "tier": "question", "score_basis": "card",
+               "auto_read": "waiting", **cols}
+        conn.execute(f"INSERT INTO opportunities ({', '.join(row)}) VALUES "
+                     f"({', '.join('?' for _ in row)})", tuple(row.values()))
+        conn.commit()
+        oid = conn.execute("SELECT id FROM opportunities WHERE url_hash = ?",
+                           (row["url_hash"],)).fetchone()[0]
+        conn.close()
+        PAGES[jid] = (200, f"https://www.linkedin.com/jobs/view/{jid}/",
+                      linkedin_page(jid, title, QUELLIN_ADVERT))
+        return oid
+
+    def stored(oid):
+        conn = sqlite3.connect(db)
+        conn.row_factory = sqlite3.Row
+        try:
+            return dict(conn.execute("SELECT * FROM opportunities WHERE id = ?", (oid,)).fetchone())
+        finally:
+            conn.close()
+
+    moved = put("4400000301", "Moved to Reading", tier="reading", gate_cv=0)
+    stale = put("4400000302", "Left trying", auto_read="trying",
+                auto_read_at="2026-11-01T00:00:00Z")
+    broken = put("4400000303", "Database trouble")
+    real_fetched = auto_read._fetched
+
+    def locked(conn):
+        raise _sqlite3.OperationalError("database is locked")
+    auto_read._fetched = locked
+    try:
+        with quiet():
+            got = auto_read.run(db, rc.load_config())
+    finally:
+        auto_read._fetched = real_fetched
+    conn = sqlite3.connect(db)
+    lease = conn.execute("SELECT COUNT(*) FROM meta WHERE key = 'auto_read_lease'").fetchone()[0]
+    run = conn.execute("SELECT outcome, note FROM runs WHERE workflow = 'autoread'"
+                       " ORDER BY id DESC LIMIT 1").fetchone()
+    conn.close()
+    check(stored(moved)["auto_read"] == "waiting" and all("4400000301" not in f for f in FETCHES),
+          "a waiting role a re-sort has since moved to Reading is not fetched")
+    check(stored(stale)["auto_read"] == "failed"
+          and stored(stale)["auto_read_note"] == "the read did not finish",
+          "a role an earlier run left trying is settled as failed, never read again")
+    check(stored(broken)["auto_read"] == "failed" and got["stopped"] == "error"
+          and lease == 0 and run is not None and run[0] == "partial",
+          f"a database error mid-read fails that role instead of leaving it trying, lets "
+          f"the lease go, and the run is still recorded ({got['notes']}, {run})")
+
+    # The button is told when the reader has the role.
+    reset()
+    busy = put("4400000304", "Being read", auto_read="trying", auto_read_at=rc.now_iso())
+    with quiet():
+        out = prep.prepare(busy, db, rc.load_config())
+    check(out["outcome"] == "busy" and not FETCHES and not CALLS,
+          "a click on a role the automatic read is reading is told so and spends nothing")
+
+    # A page fetched while the database was busy is stored by one more call,
+    # with no second fetch.
+    reset()
+    parked = put("4400000305", "Busy at the store")
+    real_begin = prep._begin_write
+    calls = {"n": 0}
+
+    def busy_once(conn):
+        calls["n"] += 1
+        return False if calls["n"] == 1 else real_begin(conn)
+    prep._begin_write = busy_once
+    try:
+        with quiet():
+            auto_read.run(db, rc.load_config(), ids=[parked])
+    finally:
+        prep._begin_write = real_begin
+    check(stored(parked)["auto_read"] == "read" and len(FETCHES) == 1
+          and stored(parked)["score_basis"] == "spec",
+          "a page parked while the database was busy is stored and scored by one more "
+          "call, fetched once")
+
+    # read_first's re-sort says where it came from.
+    with quiet():
+        read_first.main(["--db", str(db), "--write"])
+    conn = sqlite3.connect(db)
+    note = conn.execute("SELECT note FROM runs WHERE workflow = 'regate'"
+                        " ORDER BY id DESC LIMIT 1").fetchone()
+    conn.close()
+    check(note is None or ("from the CV page" not in note[0]),
+          "read_first.py's re-sort is never logged as coming from the CV page")
+    shown = advert_rules.shown_tier({"tier": "reading", "score_basis": "card",
+                                     "gate_sector": 1, "gate_cv": 1})
+    check(shown == "question",
+          "a card-only role in Reading that passes Sector and CV shows as One question "
+          "away before the re-sort has stored it")
+
+
 # ------------------------------------------------------------- wording
 
 def wording_checks() -> None:
@@ -871,6 +1050,9 @@ def main(argv=None) -> int:
         PREFS["path"] = write_prefs(tmp)
         sections = (("card", card_checks), ("location", location_checks),
                     ("rate", rate_checks), ("wording", wording_checks),
+                    ("review location", review_location_checks),
+                    ("review rate", review_rate_checks),
+                    ("review reader", lambda: review_reader_checks(tmp)),
                     ("prompt", prompt_checks), ("prefs", lambda: prefs_checks(tmp)),
                     ("inbox", lambda: inbox_checks(tmp)),
                     ("example", lambda: worked_example(tmp)),

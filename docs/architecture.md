@@ -425,9 +425,11 @@ What a card-only role shows is held by `advert_rules.card_view`, applied where
 the pages load roles (`build_dashboard.collect`, Prepare application's model):
 the Location tile shows the place on the card, the Rate tile the card's pay text
 where it holds a figure, and any line of the scorer's that says what the advert
-does or does not contain is left out (`advert_rules.claims_advert`). A role in
-Top prospects that has not been read is shown, and re-sorted, as One question
-away (`advert_rules.shown_tier` on Insights, the Watchlist and the digest).
+does or does not contain is left out (`advert_rules.claims_advert`). A role that
+has not been read is shown, and re-sorted, as One question away where Sector
+and CV pass, never in Top prospects and never in Reading for a Location and Rate
+its card failed (`advert_rules.shown_tier` on Insights, the Watchlist and the
+digest too).
 
 The inbox reads the advert for the roles worth reading. A new card passing
 Sector and CV match whose link is a LinkedIn job page is stored with `auto_read`
@@ -438,23 +440,39 @@ trying, then read, failed or skipped, never taken again. One reader at a time
 (a lease in `meta`), each fetch 8 to 12 seconds after the last automatic one
 (`check_jobs.SPACING_SECONDS`, the time kept in `meta`), at most
 `auto_read_daily_cap` a day, the rest left waiting for the next run. A 429 or a
-network that is down stops the run. Each run that takes a role writes a `runs`
-row, workflow `autoread`, and the model calls are `prepare` rows as for the
-button. Under RADAR_MOCK no fetch is made unless a test puts a stand-in in place.
+network that is down stops the run, and so does a database error, which fails
+the role it had rather than leaving it trying. A role a run left trying for two
+hours, a process killed, is settled as failed by the next run. A role a re-sort
+has moved to Reading or Filtered since it was queued waits and is not read. The
+reader's writes wait 90 seconds for the inbox's write lock, as Prepare
+application's do, and a page or a score parked because the database was busy is
+stored by one more call, with no second fetch. A click on Prepare application
+for a role the reader has taken in the last ten minutes is told so and spends
+nothing. Each run that takes a role writes a `runs` row, workflow `autoread`,
+and the model calls are `prepare` rows as for the button. Under RADAR_MOCK no
+fetch is made unless a test puts a stand-in in place.
 
 Once read (`score_item._read_gates`), Location is judged in code from the
 advert's working pattern (`advert_rules.working_pattern`): the scorer's quote
-held to the description word for word, or code's own reading of it, and the
-office days counted in code from those words. An office in London passes at or
-under `london_office_days_max` office days a week and fails over it, full-time
-on site included. No working pattern in the advert is not stated, never a fail
-(owner, 17 Nov), `location_stated` 0. Anywhere else the scorer's verdict stands,
-and no note calls a hybrid pattern full-time. The pattern is kept in the
+held to the description word for word, or code's own reading of it from whole
+phrases only ("remote monitoring" is a product, not a pattern), and the office
+days counted in code from those words, each count read with its own part of the
+sentence, office hours never office days. The scorer's number stands where the
+words give none, and never as five for a hybrid pattern. The office is in London
+where the words put it there ("our London office") or name no other office and
+the card's place is London. An office in London passes at or under
+`london_office_days_max` office days a week and fails over it, full-time on site
+included. No working pattern in the advert is not stated, never a fail (owner,
+17 Nov), and so is an office in London with no number of days, `location_stated`
+0 for both. Anywhere else the scorer's verdict stands, and no note calls a
+hybrid pattern full-time. The pattern is kept in the
 working, so the re-sort judges an office in London again for free when the most
 office days change (`advert_rules.location_again`). Rate is judged from the
 figure the advert's pay line states (`advert_rules.description_pay`), held to
 the description, which goes on file with `pay_source` description unless the
-role was added by hand. A salary is judged against `salary_floor_gbp`, a day rate
+role was added by hand. Euros and dollars are read as such, a figure with no
+currency sign as pounds, "£105-125k" as £105,000 to £125,000, and a bonus, an
+allowance or a budget never as the pay (`advert_rules.figure_of`). A salary is judged against `salary_floor_gbp`, a day rate
 against the day floor, a range on its top figure, and the reason quotes the pay
 line and names the floor, and says so when the range's bottom is under it
 (`advert_rules.rate_note`). No figure after a full read is not stated.

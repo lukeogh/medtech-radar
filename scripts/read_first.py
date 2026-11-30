@@ -28,8 +28,9 @@ writes nothing, not even the new columns, and prints:
   --db PATH                               another database
 
 --write and --read may go together, the reset first. Under RADAR_MOCK no
-network call and no API call is made. Roles added by hand and roles marked
-applied are left alone.
+network call and no API call is made. Roles marked applied are left alone.
+Roles added by hand are never fetched or read here; the re-sort judges them
+again in code with every other open role, as Save and re-sort does.
 """
 
 from __future__ import annotations
@@ -194,10 +195,11 @@ def main(argv=None) -> int:
         import prepare_application
         again = set(todo["judge_again"])
 
-        def step(item_id, path, cfg):
+        def step(item_id, path, cfg, **kw):
             # A role read before the rules of 30 Nov is scored again on its
             # stored description; any other goes through the button's own step.
-            return prepare_application.prepare(item_id, path, cfg, again=item_id in again)
+            return prepare_application.prepare(item_id, path, cfg,
+                                               again=item_id in again, **kw)
 
         result["read"] = auto_read.run(db_path, config, prepare=step,
                                        ids=todo["would_read"] + todo["judge_again"],

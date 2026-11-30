@@ -900,7 +900,9 @@ def _read_gates(parsed: dict, opp: dict, config: dict, floors: dict, fee,
             "pay_min": figure["min"], "pay_max": figure["max"],
             "pay_source": "description",
             "day_rate": radar_common.convert_to_day_rate(*on_file, config),
-            "salary_rate": words or figure["text"],
+            # The card's own pay text where it had one, else the advert's pay
+            # line in its own words, its currency sign and all.
+            "salary_rate": words or line["quote"],
         }
         words = line["quote"]
     pay = radar_common.gate_pay(*on_file, floors, config, fee=fee)

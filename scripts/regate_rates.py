@@ -313,7 +313,8 @@ def regate(conn, config: dict, floors: dict, write: bool = False,
         conn.commit()
         rc.log_run(conn, "regate", mode="live", items_in=len(rows),
                    items_new=sum(moves.values()),
-                   note=("from the CV page, " if writer != "regate_rates" else "")
+                   note={"regate_rates": "",
+                         "read_first": "read the advert first, "}.get(writer, "from the CV page, ")
                         + (f"pass {thresholds['pass']:g} floor {thresholds['floor']:g}, "
                            if cv_gate_again else "")
                         + f"floors day {floors['day']:g} salary {floors['salary']:g}, "

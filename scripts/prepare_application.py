@@ -511,6 +511,8 @@ def _store_description(conn, row: dict, description: str, fetched_at: str,
     if not _begin_write(conn):
         GUARD.park("page", row["id"], (description, fetched_at))
         out["outcome"] = "no_description"
+        # Parked in this process: the automatic read asks once more at once.
+        out["held"] = "page"
         _notice(out, "fetch",
                 "The full description was read from LinkedIn, but it could not "
                 "be stored yet because the database was busy. It is held in "
@@ -780,12 +782,16 @@ def _score(conn, row: dict, description: str, config: dict, out: dict,
 # ------------------------------------------------------------ the click
 
 def prepare(item_id: int, db_path: Path | None = None,
-            config: dict | None = None, again: bool = False) -> dict:
+            config: dict | None = None, again: bool = False,
+            by_reader: bool = False) -> dict:
     """Everything one click on Prepare application does. See the module note.
 
     again scores a description that has been scored already, once more, for
     scripts/read_first.py --read, which judges Location and Rate again under
     the rules of 30 Nov on a role read before them. The button never asks it.
+    by_reader is the automatic read (auto_read), which marks a role trying
+    while it reads it: a click on that role in those minutes is told so and
+    spends nothing, because the reader runs in another process.
 
     Returns {"ok": True, "outcome": ..., "fetched": bool, "called": bool (a
     model call was made and answered), "scored": bool (and stored),
@@ -810,20 +816,41 @@ def prepare(item_id: int, db_path: Path | None = None,
     try:
         conn = rc.get_db(db_path)
         try:
-            return _prepare_locked(conn, item_id, out, config, again)
+            return _prepare_locked(conn, item_id, out, config, again, by_reader)
         finally:
             conn.close()
     finally:
         lock.release()
 
 
+READER_WINDOW_SECONDS = 600      # how long a role the reader took counts as being read
+
+
+def _reader_has_it(row: dict) -> bool:
+    """Is the automatic read reading this role just now."""
+    if row.get("auto_read") != "trying" or not row.get("auto_read_at"):
+        return False
+    try:
+        from datetime import datetime, timezone
+        took = datetime.strptime(row["auto_read_at"], "%Y-%m-%dT%H:%M:%SZ").replace(
+            tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return False
+    return (datetime.now(timezone.utc) - took).total_seconds() < READER_WINDOW_SECONDS
+
+
 def _prepare_locked(conn, item_id: int, out: dict, config: dict | None,
-                    again: bool = False) -> dict:
+                    again: bool = False, by_reader: bool = False) -> dict:
     raw = conn.execute("SELECT * FROM opportunities WHERE id = ?",
                        (item_id,)).fetchone()
     if raw is None:
         return {"ok": False, "note": f"no opportunity {item_id}"}
     row = dict(raw)
+    if not by_reader and _reader_has_it(row):
+        out["outcome"] = "busy"
+        _notice(out, "info", "Radar is reading this advert by itself just now. "
+                "Reload this page in a minute to see its score.")
+        return out
     if rc.role_is_applied(conn, item_id):
         out["outcome"] = "applied"
         _notice(out, "info", APPLIED_NOTE)
