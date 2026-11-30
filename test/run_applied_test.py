@@ -2359,10 +2359,13 @@ def page_checks() -> None:
         a3 = role(conn, ("Auditor <b>", "Mentis & Co"),
                   applied_at=at(0), source="email-other",
                   source_url="javascript:alert(1)")
-        o1 = role(conn, RD)
+        # Read in full, so each shows in the tier it holds (since 30 Nov a
+        # card score is One question away until its advert is read).
+        o1 = role(conn, RD, score_basis="spec")
         o2 = role(conn, ("Clinical Lead", "Novem Clinical"), tier="question",
-                  question_text="Is the rate negotiable?")
-        o3 = role(conn, ("Safety Officer", "Ploom Medical"), tier="reading")
+                  question_text="Is the rate negotiable?", score_basis="spec")
+        o3 = role(conn, ("Safety Officer", "Ploom Medical"), tier="reading",
+                  score_basis="spec")
         conn.close()
 
         jobs = jobs_html_now(db)
