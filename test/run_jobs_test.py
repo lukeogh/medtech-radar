@@ -104,7 +104,10 @@ def put(conn, title="Head of Software", company="Alpha Medical", **cols) -> int:
            "pay_currency": "GBP", "pay_period": "day", "pay_min": 720.0,
            "pay_max": 720.0, "rate_stated": 1,
            "source_url": f"https://www.linkedin.com/jobs/view/{9000000 + _n}/",
-           "role_key": rc.role_key(title, company), "red_flags": "[]"}
+           "role_key": rc.role_key(title, company), "red_flags": "[]",
+           # Judged on the advert read in full: since 30 Nov a card score holds
+           # no Location or Rate verdict and is never a Top prospect.
+           "score_basis": "spec"}
     row.update(cols)
     conn.execute(f"INSERT INTO opportunities ({', '.join(row)}) VALUES"
                  f" ({', '.join('?' for _ in row)})", tuple(row.values()))
@@ -272,10 +275,12 @@ def queue_checks(tmp: Path) -> None:
                     score_basis="spec", scored_at=ago(1),
                     description_text=SPEC_TEXT, description_fetched_at=ago(1),
                     description_hash=rc.description_version(SPEC_TEXT))
+    # Scored on its card, so it carries no Full job spec tag (since 30 Nov
+    # every Top prospect has been read in full and carries one).
     q = put(conn, "Question Role", "D Co", tier="question", cv_match=78, gate_rate=0,
             gate_rate_note="£650/day is under the £700 floor", failed_gates='["rate"]',
             question_text="Would they move on the rate? £650/day is £50 under the floor",
-            salary_rate="£650/day", pay_min=650.0, pay_max=650.0)
+            salary_rate="£650/day", pay_min=650.0, pay_max=650.0, score_basis="card")
     r = put(conn, "Reading Role", "E Co", tier="reading", cv_match=50, gate_cv=0,
             gate_location=None, gate_location_note="Bristol, no pattern given")
     f = put(conn, "Filtered Role", "F Co", tier="filtered", cv_match=20,
@@ -423,7 +428,7 @@ def queue_checks(tmp: Path) -> None:
           "display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;" in html
           and ".r-title{white-space:normal" not in html,
           "a title wraps to two lines before it is cut, at every width")
-    check("Full job spec</span>" in row and "Full job spec</span>" not in row_html(html, t_high),
+    check("Full job spec</span>" in row and "Full job spec</span>" not in row_html(html, q),
           "only a score made on the full job spec carries the Full job spec tag")
     qrow = row_html(html, q)
     check('id="rl-' not in qrow and "under the £700 floor" not in qrow
@@ -431,6 +436,7 @@ def queue_checks(tmp: Path) -> None:
           "a One question away row is its title and facts too, with no reason and no question")
     qface = {"tier": "question", "gate_sector": 1, "gate_cv": 1, "gate_location": 0,
              "gate_rate": None, "rate_stated": 0, "one_line_why": "A fit.",
+             "score_basis": "spec",
              "gate_location_note": "Location fails, Karlsruhe is on site.",
              "question_text": "Would they go remote"}
     rate_face = {**qface, "gate_location": 1, "gate_rate": 0, "rate_stated": 1,

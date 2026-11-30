@@ -2680,7 +2680,9 @@ def page_checks() -> None:
               "a tailored score made on another advert's description is not shown as this copy's")
 
         # Changes are tagged on the asks they moved.
-        oid2 = env.role(title="Second", company="Beta Diagnostics")
+        # Read in full: a role whose own score is its card shows Rate not read
+        # yet (30 Nov), and this check is of the pay line a read role quotes.
+        oid2 = env.role(title="Second", company="Beta Diagnostics", score_basis="spec")
         env.open(oid2)
         env.rescore(oid2, COPY_TEXT)
         better = cv_doc.accept(edited(COPY_TEXT, "- Jama Connect and regulated ALM configuration",
@@ -3917,8 +3919,9 @@ def static_checks() -> None:
     importers = sorted(p.name for p in scripts if p.name != "prepare_application.py"
                        and re.search(r"^\s*(import|from)\s+prepare_application\b",
                                      p.read_text(encoding="utf-8"), re.M))
-    check(importers == ["jobs_page.py", "prepare_page.py", "serve_dashboard.py"],
-          f"only the dashboard imports it ({importers})")
+    check(importers == ["auto_read.py", "jobs_page.py", "prepare_page.py", "read_first.py",
+                        "serve_dashboard.py"],
+          f"only the dashboard, the automatic read and read_first.py import it ({importers})")
     light = {}
     for name in ("cv_doc.py", "cv_page.py", "tailored_cv.py", "cv_word.py"):
         text = (REPO_ROOT / "scripts" / name).read_text(encoding="utf-8")

@@ -734,7 +734,10 @@ def main() -> int:
                     "company": "Veritas Medical", "tier": tier,
                     "gate_sector": 1, "gate_cv": 1, "gate_location": 1,
                     "cv_match": 80, "role_key": key_v1,
-                    "source_url": f"https://www.linkedin.com/jobs/view/{key}/"}
+                    "source_url": f"https://www.linkedin.com/jobs/view/{key}/",
+                    # Read in full: since 30 Nov the Rate of a card score is
+                    # not read yet, whatever pay a page gives.
+                    "score_basis": "spec"}
             cols.update(extra)
             conn.execute(
                 f"INSERT INTO opportunities ({', '.join(cols)}) VALUES"
@@ -987,7 +990,8 @@ def main() -> int:
 
         def put_age(h, tier, first, last, **extra):
             cols = {"url_hash": h, "first_seen": first, "last_seen": last,
-                    "title": f"Role {h}", "company": "Agewell", "tier": tier}
+                    "title": f"Role {h}", "company": "Agewell", "tier": tier,
+                    "score_basis": "spec"}
             cols.update(extra)
             conn.execute(
                 f"INSERT INTO opportunities ({', '.join(cols)}) VALUES"
@@ -1034,7 +1038,7 @@ def main() -> int:
             cols = {"url_hash": h, "first_seen": first, "last_seen": last,
                     "title": "Principal Device Engineer",
                     "company": "Chainwell", "tier": "reading",
-                    "role_key": key5}
+                    "role_key": key5, "score_basis": "spec"}
             cols.update(extra)
             conn.execute(
                 f"INSERT INTO opportunities ({', '.join(cols)}) VALUES"
@@ -2621,18 +2625,23 @@ def main() -> int:
         salaried = {"company": "Veltrix Diagnostics", "title": "Director of Software",
                     "location": "Ghent, Belgium (Hybrid)", "salary_rate": "£95,000 per annum",
                     "pay_currency": "GBP", "pay_period": "year", "pay_min": 95000, "pay_max": 95000,
-                    "source_url": "https://example.com/a"}
+                    "source_url": "https://example.com/a",
+                    # The advert read in full: a card score judges no Rate
+                    # since 30 Nov.
+                    "basis": "spec", "description": "Director of Software for an IVD firm."}
         scored, _, _ = _si.score_opportunity(salaried, sys_blocks, cfg_score,
-                                             mock_fn=_mocks.mock_scorer, floors=floors)
+                                             mock_fn=_mocks.mock_scorer, floors=floors,
+                                             basis="spec")
         check(scored["tier"] == "question" and scored["gate_rate"] == 0
               and scored["rate_basis"] == "salary" and scored["rate_value"] == 95000.0
               and scored["question_text"] == "Would they move on the rate"
-              and "judged in code" in scored["gate_rate_note"],
+              and "Under your £100,000 a year salary floor" in scored["gate_rate_note"],
               f"a salary under the salary floor lands one question away with the rate as the question (got {scored['tier']}, {scored['gate_rate_note']!r})")
         silent = dict(salaried, salary_rate="", pay_currency="", pay_period="",
                       pay_min=None, pay_max=None)
         scored, _, _ = _si.score_opportunity(silent, sys_blocks, cfg_score,
-                                             mock_fn=_mocks.mock_scorer, floors=floors)
+                                             mock_fn=_mocks.mock_scorer, floors=floors,
+                                             basis="spec")
         check(scored["tier"] == "top" and scored["gate_rate"] is None
               and scored["rate_stated"] == 0 and scored["rate_basis"] == "unstated",
               f"a silent advert is not stated, in code, and lands in top (got {scored['tier']})")
@@ -2934,8 +2943,8 @@ def main() -> int:
                                    ("dw4", "Filtered out", 20, "filtered")):
             conn.execute(
                 "INSERT INTO opportunities (url_hash, first_seen, company, title,"
-                " cv_match, tier, thread_type, status)"
-                " VALUES (?,?,?,?,?,?,'inbound','new')",
+                " cv_match, tier, thread_type, status, score_basis)"
+                " VALUES (?,?,?,?,?,?,'inbound','new','spec')",
                 (h, now, "Acme Dx", title, cv, tier))
         conn.commit()
         d = _bd.collect(conn, {"score_threshold": 70,

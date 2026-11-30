@@ -43,6 +43,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import radar_common
+import advert_rules
 import applications
 import page_frame
 
@@ -340,6 +341,11 @@ def collect(conn, config) -> dict:
     all_opportunities = [dict(r) for r in conn.execute(
         "SELECT * FROM opportunities"
         " ORDER BY (combined IS NULL), combined DESC, first_seen DESC")]
+    # Read the advert first (30 Nov). A role scored on its card alone says
+    # nothing on any page about what its advert does or does not contain, and
+    # is never shown in Top prospects, whatever an older score stored.
+    for o in all_opportunities:
+        advert_rules.card_view(o)
     # A human said "I applied". One row carries the stamp and the whole
     # repost chain is applied with it, a repost that arrives later too. The
     # applied roles get a list of their own, one entry per role, the first
@@ -617,8 +623,14 @@ def source_link(url, text: str) -> str:
 
 
 def rate_detail(o: dict) -> str:
-    """The advert's own words on pay, verbatim and nothing else (J9)."""
-    return (o.get("salary_rate") or "").strip() or "No usable figure stated."
+    """The advert's own words on pay, verbatim and nothing else (J9). A role
+    whose advert is not read yet says only what its card gives."""
+    words = (o.get("salary_rate") or "").strip()
+    if words:
+        return words
+    if o.get("tier") is not None and not radar_common.advert_read(o):
+        return "Advert not read yet."
+    return "No usable figure stated."
 
 
 def scored_line(o: dict) -> str:
@@ -827,11 +839,14 @@ def render_opportunity(o: dict, data: dict, i: int, acked: bool = False,
     meta_bits = [b for b in (o.get("company"), loc_text,
                              o.get("salary_rate")) if b]
     meta = ". ".join(str(b) for b in meta_bits)
-    unstated = (o.get("rate_band") or "unstated") == "unstated"
+    unstated = radar_common.gate_state(o, "rate") == radar_common.NOT_STATED
+    unread = o.get("tier") is not None and not radar_common.advert_read(o)
     # The question on a One question away row asks about the gate that fails
-    # and nothing else. A Top prospect carries no question.
-    why = (radar_common.question_kept(o.get("question_text"), radar_common.gates_of(o))
-           if o.get("tier") == "question" else "") or o.get("one_line_why") or ""
+    # and nothing else. A Top prospect carries no question. A role whose
+    # advert is not read yet says so.
+    why = ((advert_rules.NOT_READ_LEAD if unread and o.get("tier") == "question" else "")
+           or (radar_common.question_kept(o.get("question_text"), radar_common.gates_of(o))
+               if o.get("tier") == "question" else "") or o.get("one_line_why") or "")
     region = str(o.get("region") or "").strip().lower()
     remote = "1" if str(o.get("location_class") or "").strip().lower() == "remote" else "0"
     attrs = f'data-region="{esc(region)}" data-remote="{remote}"'
@@ -864,13 +879,19 @@ def render_opportunity(o: dict, data: dict, i: int, acked: bool = False,
         except (ValueError, TypeError):
             pass
         silent = radar_common.gate_state(o, "rate") == radar_common.NOT_STATED
-        gates = ("Failed " + ", ".join(failed) + "." if failed
-                 else "Sector, CV and location passed. Rate not stated."
-                 if o["tier"] == "top" and silent
-                 else "All four gates passed." if o["tier"] == "top"
-                 else "No gate failed.")
-        if failed and silent:
-            gates += " Rate not stated."
+        if unread:
+            # The card's verdicts on Location and Rate are not shown.
+            failed = [g for g in failed if g not in radar_common.READ_GATES]
+            gates = (("Failed " + ", ".join(failed) + ". " if failed
+                      else "Sector and CV passed. ") + "Advert not read yet.")
+        else:
+            gates = ("Failed " + ", ".join(failed) + "." if failed
+                     else "Sector, CV and location passed. Rate not stated."
+                     if o["tier"] == "top" and silent
+                     else "All four gates passed." if o["tier"] == "top"
+                     else "No gate failed.")
+            if failed and silent:
+                gates += " Rate not stated."
         parts.append(labelled("Gates", gates))
     if show_basis:
         # The reasons the score gave and the words of the card or the

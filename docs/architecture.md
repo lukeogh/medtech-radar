@@ -356,11 +356,13 @@ cut off replies and the migration on a copy of a database in the old shape.
 
 ## The Rate gate and the tier
 
-A gate has one of four states, kept in one place, `radar_common.gate_state`:
-passes, fails, not stated and not judged. Not stated means the advert gives
-nothing for the gate to judge, and it is neither a pass nor a fail. Only Rate can
-be not stated today. Sector or Location could join it by adding a check to
-`radar_common.STATABLE_GATES`, and the pages and the tier follow from that table.
+A gate has one of five states, kept in one place, `radar_common.gate_state`:
+passes, fails, not stated, not judged and not read yet. Not stated means the
+advert gives nothing for the gate to judge, and it is neither a pass nor a fail.
+Rate and Location can be not stated (`radar_common.STATABLE_GATES`). Not read
+yet is Location and Rate on a role scored on its card alone (read the advert
+first, below), and it is neither a pass nor a fail either. The pages and the
+tier follow from that one function.
 
 Rate is code's alone, from the extractor's pay columns, never the scorer's. A
 figure on file (`radar_common.pay_on_file`: a positive amount, a year, day or hour
@@ -375,9 +377,10 @@ dry run counts those rows (`rate_unclear`).
 `score_item.derive_tier` turns the four states into a tier, so the same states
 always give the same tier:
 
-- Top prospects. Sector, CV and Location pass, and Rate passes or is not stated.
+- Top prospects. The advert has been read, Sector and CV pass, and Location and
+  Rate each pass or are not stated.
 - One question away. Sector and CV pass, and exactly one of Location and Rate
-  fails.
+  fails, or the advert is not read yet.
 - Reading. Everything else: Sector or CV failing, Location and Rate both failing,
   or a Sector, CV or Location gate never judged.
 - Filtered is unchanged, the CV match under the Filtered floor or not a real role.
@@ -406,6 +409,62 @@ The re-sort is `regate_rates.regate`, free, the path Preferences uses when a flo
 changes. `python scripts/regate_rates.py` reports what it would do and writes
 nothing. `--write` looks first and writes nothing while `rate_unclear` is above
 nought, unless `--unclear-ok` says to. It sends nothing, no push and no email.
+
+## Read the advert first
+
+The owner's brief of 30 Nov. A LinkedIn role reaches Radar as an alert card, a
+title, a company and a place, and nothing on it can settle Location or Rate. A
+role whose score was made on the card (`radar_common.advert_read` is false, the
+score basis is not `spec`) has Location and Rate not read yet, whatever an older
+score stored: `gate_state` says so, the card score stores neither verdict nor
+its note, and the re-sort clears any an older card score stored. Sector and CV
+match are scored from the card as before. A card passing both is One question
+away, and its row leads with Advert not read yet.
+
+What a card-only role shows is held by `advert_rules.card_view`, applied where
+the pages load roles (`build_dashboard.collect`, Prepare application's model):
+the Location tile shows the place on the card, the Rate tile the card's pay text
+where it holds a figure, and any line of the scorer's that says what the advert
+does or does not contain is left out (`advert_rules.claims_advert`). A role in
+Top prospects that has not been read is shown, and re-sorted, as One question
+away (`advert_rules.shown_tier` on Insights, the Watchlist and the digest).
+
+The inbox reads the advert for the roles worth reading. A new card passing
+Sector and CV match whose link is a LinkedIn job page is stored with `auto_read`
+waiting (`auto_read.queued_state`), and once the email is stored and its write
+lock let go, `process_email.main` runs `auto_read.run`: each role waiting goes
+through `prepare_application.prepare`, the button's own step, once, marked
+trying, then read, failed or skipped, never taken again. One reader at a time
+(a lease in `meta`), each fetch 8 to 12 seconds after the last automatic one
+(`check_jobs.SPACING_SECONDS`, the time kept in `meta`), at most
+`auto_read_daily_cap` a day, the rest left waiting for the next run. A 429 or a
+network that is down stops the run. Each run that takes a role writes a `runs`
+row, workflow `autoread`, and the model calls are `prepare` rows as for the
+button. Under RADAR_MOCK no fetch is made unless a test puts a stand-in in place.
+
+Once read (`score_item._read_gates`), Location is judged in code from the
+advert's working pattern (`advert_rules.working_pattern`): the scorer's quote
+held to the description word for word, or code's own reading of it, and the
+office days counted in code from those words. An office in London passes at or
+under `london_office_days_max` office days a week and fails over it, full-time
+on site included. No working pattern in the advert is not stated, never a fail
+(owner, 17 Nov), `location_stated` 0. Anywhere else the scorer's verdict stands,
+and no note calls a hybrid pattern full-time. The pattern is kept in the
+working, so the re-sort judges an office in London again for free when the most
+office days change (`advert_rules.location_again`). Rate is judged from the
+figure the advert's pay line states (`advert_rules.description_pay`), held to
+the description, which goes on file with `pay_source` description unless the
+role was added by hand. A salary is judged against `salary_floor_gbp`, a day rate
+against the day floor, a range on its top figure, and the reason quotes the pay
+line and names the floor, and says so when the range's bottom is under it
+(`advert_rules.rate_note`). No figure after a full read is not stated.
+
+`scripts/read_first.py` is for the roles already on file. With no flag it opens
+the database read only and reports the free reset, the roles the automatic read
+would take and those with a stored description to judge again, with the cost.
+`--write` is the free reset and re-sort (`regate_rates.regate`). `--read` reads
+and judges again through `auto_read.run`, within the cap, a role read before
+these rules scored again on its stored description (`prepare(..., again=True)`).
 
 ## Roles applied for
 

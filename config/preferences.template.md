@@ -53,6 +53,16 @@ Two machine-readable lines, read by the gating code.
 cv_pass_score: 70
 cv_floor_score: 40
 
+## Reading the advert.
+
+Two machine-readable lines, read by the gating code. An office in London
+passes at or under london_office_days_max office days a week and fails over
+it. The automatic read of a promising role's advert stops for the day after
+auto_read_daily_cap reads, and the rest wait for the next run.
+
+london_office_days_max: 3
+auto_read_daily_cap: 50
+
 ## Title and keywords.
 
 Lines the dashboard's scoring panel manages in place. The scorer reads

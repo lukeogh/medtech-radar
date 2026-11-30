@@ -49,6 +49,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import radar_common
+import advert_rules
 
 TEST_DIR = radar_common.REPO_ROOT / "test"
 EPOCH = "1970-01-01T00:00:00Z"
@@ -285,9 +286,12 @@ def collect(conn, config: dict) -> dict:
             "inbound": inbound, "signals": signals, "ageing": ageing,
             "threads": threads, "needs_review": needs_review, "stats": stats,
             "reading_count": reading_count,
-            "top_count": sum(1 for x in inbound + signals if x.get("tier") == "top"),
+            # Top prospects only ever counts a role whose advert has been read
+            # (advert_rules.shown_tier), whatever an older card score stored.
+            "top_count": sum(1 for x in inbound + signals
+                             if advert_rules.shown_tier(x) == "top"),
             "question_count": sum(1 for x in inbound + signals
-                                  if x.get("tier") == "question")}
+                                  if advert_rules.shown_tier(x) == "question")}
 
 
 def main(argv=None) -> int:

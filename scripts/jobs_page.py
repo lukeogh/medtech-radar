@@ -30,6 +30,7 @@ import re
 from datetime import datetime, timedelta, timezone
 
 import radar_common
+import advert_rules
 import build_dashboard as bd
 import add_role_page
 import add_role_page
@@ -314,7 +315,12 @@ def _use(symbol: str, size: int = 12) -> str:
 STATE_MARKS = {radar_common.PASSES: ("mk-pass", "st-pos", "Passes"),
                radar_common.FAILS: ("mk-fail", "st-neg", "Fails"),
                radar_common.NOT_STATED: ("mk-ns", "st-ask", "Not stated"),
+               # Not read yet looks as Not stated does (owner, 30 Nov): neither
+               # a pass nor a fail, the question mark in the caution colour.
+               radar_common.NOT_READ: ("mk-ns", "st-ask", "Not read yet"),
                radar_common.NOT_JUDGED: ("mk-nj", "st-neu", "Not judged")}
+# The states that are neither a pass nor a fail and glow as a question does.
+ASK_STATES = (radar_common.NOT_STATED, radar_common.NOT_READ)
 
 
 def lifecycle_tag(o: dict, now: str) -> str:
@@ -377,11 +383,22 @@ def location_text(o: dict) -> str:
     return " / ".join(locations)
 
 
+def not_read_yet(o: dict) -> bool:
+    """A role that passed Sector and CV on its card and whose advert has not
+    been read: waiting, over the day's cap, or a fetch that failed. It sits in
+    One question away and its row leads with Advert not read yet."""
+    return (o.get("tier") == "question" and not radar_common.advert_read(o)
+            and not o.get("applied_at"))
+
+
 def lead_line(o: dict) -> str:
-    """The row's one line: the open question on a One question away role,
-    about the gate that fails and nothing else, else the scorer's line. A Top
-    prospect carries no question; its Rate mark says when the rate is the
-    first thing to ask."""
+    """The row's one line: Advert not read yet on a role waiting for its
+    advert, else the open question on a One question away role, about the
+    gate that fails and nothing else, else the scorer's line. A Top prospect
+    carries no question; its Rate mark says when the rate is the first thing
+    to ask."""
+    if not_read_yet(o):
+        return advert_rules.NOT_READ_LEAD
     if o.get("tier") == "question":
         question = radar_common.question_kept(o.get("question_text"),
                                               radar_common.gates_of(o))
@@ -508,6 +525,9 @@ def row_html(o: dict, view: str, current_key: str | None, now: str,
                 f'<span class="r2"><span class="r-meta" id="rm-{oid}">{meta}</span></span>'
                 '</div>')
     meta_bits = facts_bits(o)
+    if not_read_yet(o):
+        # The row leads with it, as the first of its facts (owner, 30 Nov).
+        meta_bits.insert(0, esc(advert_rules.NOT_READ_LEAD.rstrip(".")))
     tags = spec_tag(o) + state_tag(o)
     if view == "acknowledged" and o.get("acknowledged_at"):
         tags += f'<span class="tag tag-neutral">Acknowledged {esc(_day(o["acknowledged_at"]))}</span>'
@@ -973,16 +993,51 @@ def _spans_for(reasons: list, text: str, offset: int = 0) -> tuple[list, dict]:
 # stated amber (the caution colour), not judged grey. The pane only; the
 # row's marks are as they were.
 GATE_TONES = {radar_common.PASSES: "is-pos", radar_common.FAILS: "is-neg",
-              radar_common.NOT_STATED: "is-cau"}
+              radar_common.NOT_STATED: "is-cau", radar_common.NOT_READ: "is-cau"}
 # A gate's status chip (owner, 17 Nov): a tick on green, a question mark on
-# amber, a cross in the fail colour; a gate never judged has a dash.
+# amber, a cross in the fail colour; a gate never judged has a dash. Not read
+# yet has Not stated's question mark (owner, 30 Nov).
+_QUESTION_ICON = ('<path d="M7.6 7.6a2.4 2.4 0 1 1 3.5 2.1c-.7.4-1.1.9-1.1 1.7"/>'
+                  '<circle cx="10" cy="14.8" r="0.7" fill="currentColor"/>')
 GATE_ICONS = {
     radar_common.PASSES: '<polyline points="5,10.5 8.5,14 15,6.5"/>',
-    radar_common.NOT_STATED: ('<path d="M7.6 7.6a2.4 2.4 0 1 1 3.5 2.1c-.7.4-1.1.9-1.1 1.7"/>'
-                              '<circle cx="10" cy="14.8" r="0.7" fill="currentColor"/>'),
+    radar_common.NOT_STATED: _QUESTION_ICON,
+    radar_common.NOT_READ: _QUESTION_ICON,
     radar_common.FAILS: '<line x1="6" y1="6" x2="14" y2="14"/><line x1="14" y1="6" x2="6" y2="14"/>',
     radar_common.NOT_JUDGED: '<line x1="6" y1="10" x2="14" y2="10"/>',
 }
+
+
+def gate_note(o: dict, gate: str, state: str) -> str:
+    """A gate tile's reason, on Jobs and Prepare application alike.
+
+    Not read yet says only what the card is: the place on it for Location,
+    and for Rate the pay text on it where that holds a figure, never what the
+    advert does or does not contain. Not stated is code's own words: a
+    Location the read advert says nothing about, or a Rate with no figure,
+    the read advert's pay words quoted where it has some (stored with the
+    verdict). Anything else is the reason stored with the verdict.
+    """
+    if state == radar_common.NOT_READ:
+        if gate == "location":
+            return location_text(o)
+        if gate == "rate":
+            return pay_shown(o)
+        return ""
+    stored = str(o.get(f"gate_{gate}_note") or "").strip()
+    if gate in radar_common.READ_GATES and not bd.quotes_hold(o):
+        # The advert's words came from a description no longer on file.
+        stored = advert_rules.unquoted(stored)
+    if state == radar_common.NOT_STATED:
+        # Only a full read made under these rules, which keeps the working
+        # pattern beside its score, wrote a not stated reason of code's own.
+        # A note an older score wrote may pass or fail it, so code's is said.
+        own = (stored and o.get(f"{gate}_stated") == 0
+               and isinstance((advert_rules.stored_working(o) or {}).get("work_pattern"), dict))
+        if gate == "location":
+            return stored if own else radar_common.LOCATION_NOT_STATED_NOTE
+        return stored if own else radar_common.RATE_NOT_STATED_NOTE
+    return stored
 
 
 def pane_section(key: str, title: str, body: str, icon: str, group: str = "jobs",
@@ -1043,11 +1098,7 @@ def score_html(o: dict) -> str:
         state = radar_common.gate_state(o, gate)
         _mk, _symbol, word = STATE_MARKS[state]
         cls = GATE_TONES.get(state, "is-neu")
-        note = o.get(f"gate_{gate}_note") or ""
-        if state == radar_common.NOT_STATED:
-            # A note an older score wrote may pass or fail it. Code's is said
-            # here whatever is stored.
-            note = radar_common.RATE_NOT_STATED_NOTE
+        note = gate_note(o, gate, state)
         link = ""
         if gate == "rate":
             word, note, link = rate_tile_words(o, state, word, note)
@@ -1055,7 +1106,7 @@ def score_html(o: dict) -> str:
         if gate == "cv" and o.get("cv_match") is not None:
             # The figure shares the status's line, set apart by the drawn rule.
             status = page_frame.divided([status, f'<span class="gate-figure">{int(o["cv_match"])}%</span>'])
-        glow = " gate-glow" if state in (radar_common.NOT_STATED, radar_common.FAILS) else ""
+        glow = " gate-glow" if state in ASK_STATES + (radar_common.FAILS,) else ""
         icon = (f'<span class="gate-chip {cls}" aria-hidden="true"><svg viewBox="0 0 20 20" '
                 'width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" '
                 'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" '
@@ -1149,14 +1200,16 @@ def _state_words(o: dict, view: str, now: str) -> str:
 def details_section(data: dict, o: dict, view: str, now: str, company: str = "") -> str:
     import prepare_application as prep
     facts = []
+    read = radar_common.advert_read(o)
     # The rate as advertised only when the advert gives a figure; with none,
-    # the Rate gate in Score already says Not stated.
+    # the Rate gate in Score already says Not stated. On a role whose advert
+    # is not read yet it is the pay on the card, said as that.
     rate = pay_shown(o)
     if rate:
         ir35 = str(o.get("ir35") or "").strip().lower()
         if ir35 in ("inside", "outside"):
             rate += f", {ir35} IR35"
-        facts.append(("Rate as advertised", esc(rate)))
+        facts.append(("Rate as advertised" if read else "Rate on the card", esc(rate)))
     working = prep.load_working(o)
     if working is not None and prep.scored_on_description(o):
         quote = working.get("rate_quote")
@@ -1183,7 +1236,8 @@ def details_section(data: dict, o: dict, view: str, now: str, company: str = "")
         flags = []
     facts.append(("Red flags", esc("; ".join(flags)) if flags else "None"))
     facts.append(("Type", esc(hand_roles.type_word(o) if hand_roles.is_hand(o)
-                              else type_words(o))))
+                              else type_words(o) if read or engagement_word(o)
+                              else "Not read yet")))
     facts.append(("Source", esc(board(o.get("source")))))
     rows = "".join(f"<dt>{label}</dt><dd>{value}</dd>" for label, value in facts)
     # Then the way to everything on file for the company, in the same card.

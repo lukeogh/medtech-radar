@@ -1055,9 +1055,11 @@ def record(conn, company_id, config: dict | None = None, now=None) -> dict | Non
             "SELECT * FROM opportunities WHERE company_id = ? AND closed_at IS NULL AND dismissed_at IS NULL"
             " AND expired_at IS NULL AND acknowledged_at IS NULL ORDER BY first_seen DESC, id DESC LIMIT 12",
             (company_id,)):
+        import advert_rules
+        tier = advert_rules.shown_tier(r) or ""
         roles.append({"id": r["id"], "title": r["title"] or "A role",
-                      "tier": "applied" if r["applied_at"] else (r["tier"] or ""),
-                      "tier_words": "Applied" if r["applied_at"] else TIER_WORDS.get(r["tier"] or "", "Not scored"),
+                      "tier": "applied" if r["applied_at"] else tier,
+                      "tier_words": "Applied" if r["applied_at"] else TIER_WORDS.get(tier, "Not scored"),
                       "score": r["cv_match"], "basis": r["score_basis"], "location": r["location"] or "",
                       "pay": r["salary_rate"] or "", "engagement": r["engagement_type"] or "",
                       "first_seen": r["first_seen"], "href": f"/jobs/{r['id']}",

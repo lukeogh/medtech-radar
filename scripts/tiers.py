@@ -21,8 +21,10 @@ NAMES = {"top": "Top prospects", "question": "One question away", "reading": "Re
 SINGULAR = {"top": "Top prospect", "question": "One question away", "reading": "Reading"}
 
 MEANINGS = {
-    "top": "Sector, CV match and Location pass, and Rate passes or is not stated.",
-    "question": "Sector and CV match pass, and one of Location or Rate fails.",
+    "top": ("The advert is read, Sector and CV match pass, and Location and Rate "
+            "each pass or are not stated."),
+    "question": ("Sector and CV match pass, and one of Location or Rate fails, "
+                 "or the advert is not read yet."),
     "reading": "Everything else: Sector or CV match fails, or Location and Rate both fail.",
 }
 

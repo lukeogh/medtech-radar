@@ -1187,9 +1187,11 @@ def repost_checks() -> None:
                            (QD[1],)).fetchone()
         rd1 = conn.execute("SELECT * FROM opportunities WHERE company = ?",
                            (RD[1],)).fetchone()
-        check(qd1["tier"] == "top" and rd1["tier"] == "top",
-              f"both are Top rows under the mock scorer ({qd1['tier']}, "
-              f"{rd1['tier']})")
+        # Read the advert first (30 Nov): a card passing Sector and CV is One
+        # question away until its advert is read.
+        check(qd1["tier"] == "question" and rd1["tier"] == "question",
+              f"both are One question away under the mock scorer, their adverts "
+              f"not read yet ({qd1['tier']}, {rd1['tier']})")
         conn.close()
         with pointed_at(db):
             check(serve_dashboard.set_applied(qd1["id"], True)["ok"],
@@ -1242,8 +1244,8 @@ def repost_checks() -> None:
               "the Applied section lists the role once")
         home = home_html(db)
         funnel = home_funnel(home)
-        check(funnel.get("shown") == 1 and funnel.get("top") == 1
-              and home_figures(home).get("top") == 1
+        check(funnel.get("shown") == 1 and funnel.get("question") == 1
+              and home_figures(home).get("question") == 1
               and home_rows(home).count(RD[0]) == 1 and QD[0] not in home,
               "Home's Open roles counts the other role once, its two adverts one "
               "role, and the applied one nowhere: not in a count, a figure or the "
@@ -1998,7 +2000,7 @@ def rescore_checks() -> None:
         cx = role(conn, RD, **unscored)
         with captured_stderr():
             fixed, failed = rescore.rescore_opportunities(conn, CFG, {})
-        check(fixed == 1 and failed == 0 and row_of(conn, cx)["tier"] == "top"
+        check(fixed == 1 and failed == 0 and row_of(conn, cx)["tier"] == "question"
               and row_of(conn, ax)["tier"] is None and row_of(conn, ar)["tier"] is None,
               "the re-score of unscored roles scores the one that is not "
               "applied and leaves the applied chain with no tier")
@@ -2130,7 +2132,7 @@ def rescore_checks() -> None:
         ct = role(conn, RD, **unscored)
         with blind_to_applied(), captured_stderr():
             fixed, failed = rescore.rescore_opportunities(conn, CFG, {})
-        check(fixed == 1 and row_of(conn, ct)["tier"] == "top"
+        check(fixed == 1 and row_of(conn, ct)["tier"] == "question"
               and row_of(conn, ap)["tier"] is None,
               "the unscored-role selection leaves the applied role out by its "
               "own condition, with the per-row check blinded")
@@ -2784,6 +2786,10 @@ EXCEPTIONS = {
     ("radar_common.py", "mark_read", "SET read_at = ?"):
         "the Jobs page's read stamp says a role was opened and changes no "
         "state, so an applied role can be read like any other",
+    ("auto_read.py", "_mark", "SET auto_read = ?"):
+        "the automatic read's own record of what it did with a role it took, "
+        "which moves no score, tier or stamp, and a role applied for while it "
+        "was read is recorded as skipped",
     # ---- picks that only list rows
     ("touch.py", "flip_opportunity", "SELECT id, company, title, acknowledged_at"):
         "lists the rows to mark, and the loop that follows leaves an applied "

@@ -505,7 +505,10 @@ def item23_checks() -> None:
             conn.execute(
                 "INSERT INTO opportunities (url_hash, first_seen, title, company, pay_currency, pay_period,"
                 " pay_min, pay_max, gate_sector, gate_cv, gate_location, gate_rate, rate_stated, rate_basis,"
-                " rate_band, tier, cv_match) VALUES (?,?,?,?,?,?,?,?,1,1,1,?,?,?,?,?,84)",
+                " rate_band, tier, cv_match, score_basis)"
+                # Judged on the advert read in full, so the re-sort judges their
+                # Rate (a card score holds no Rate verdict since 30 Nov).
+                " VALUES (?,?,?,?,?,?,?,?,1,1,1,?,?,?,?,?,84,'spec')",
                 (h, NOW, f"Role {h}", f"Company {h}", cur, per, lo, hi, gate, stated, basis, band, tier))
         conn.execute("UPDATE opportunities SET cv_match = 30, gate_cv = 0 WHERE url_hash = 'u2'")
         conn.commit()

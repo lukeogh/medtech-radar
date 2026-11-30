@@ -96,7 +96,8 @@ CFG = radar_common.load_config()
 FLOORS = radar_common.read_rate_floors(CFG)
 SPEC = radar_common.SCORE_BASIS_SPEC
 CARD = radar_common.SCORE_BASIS_CARD
-RATE_VERSION = "3c8e6c63"    # the prompt now: Rate is code's, no rate verdict and no question
+RATE_VERSION = "3c8e6c63"    # Rate is code's, no rate verdict and no question
+READ_VERSION = "64692aa6"    # the prompt now: read the advert first (30 Nov), the working pattern
 NEW_VERSION = "1b1ffb78"     # the prompt before that: each partly or missing ask's short reason too
 SENTENCE_VERSION = "422cdad4"  # the prompt before the reasons, with each ask's sentence
 PART_B_VERSION = "22353628"  # the prompt this change left, before the advert sentences
@@ -396,7 +397,8 @@ def prompt_checks() -> None:
     # 1b1ffb78. The rate change since (3c8e6c63) is taken out first, by the
     # one list of its edits in mocks.
     whole = mocks.prompt_before_rate(current)
-    check(radar_common.prompt_hash(current) == RATE_VERSION
+    check(radar_common.prompt_hash(current) == READ_VERSION
+          and radar_common.prompt_hash(mocks.prompt_before_read(current)) == RATE_VERSION
           and radar_common.prompt_hash(whole) == NEW_VERSION,
           f"take the rate change out and the file is {NEW_VERSION}")
     card, spec = score_item.split_rubric(whole)
@@ -468,7 +470,7 @@ def prompt_checks() -> None:
         spec_blocks = score_item.build_scorer_system(CFG, basis=SPEC)
     check("## The reasons" in blocks[0]["text"] and "### The reasons" not in blocks[0]["text"]
           and "### The reasons" in spec_blocks[0]["text"]
-          and blocks.prompt_version == spec_blocks.prompt_version == RATE_VERSION,
+          and blocks.prompt_version == spec_blocks.prompt_version == READ_VERSION,
           "a card is sent the reasons above the marker and a full description "
           "both parts, and both are stamped with the version of the file now")
 
@@ -684,7 +686,9 @@ def normalise_checks() -> None:
         scored, _usage, why = score_item.score_opportunity(
             opp, blocks, CFG, mock_fn=mocks.mock_scorer, floors=FLOORS)
         rec = record((scored or {}).get("score_reasons"))
-        outcomes[marker] = (scored is not None and why is None and scored["tier"] == "top",
+        # A card passing Sector and CV is One question away until its advert
+        # is read (30 Nov).
+        outcomes[marker] = (scored is not None and why is None and scored["tier"] == "question",
                             len(rec["reasons"]), rec["dropped"])
     check(outcomes == {"RADAR-REASONS-BAD": (True, 0, 1),
                        "RADAR-REASONS-NONE": (True, 0, 0),
@@ -712,7 +716,7 @@ def card_path_checks() -> None:
                         and rec["basis"] == CARD and rec["dropped"] == 1
                         and kinds == [(row["title"], None), (row["location"], None),
                                       (None, "not_found"), (None, "too_long")]
-                        and row["prompt_version"] == RATE_VERSION
+                        and row["prompt_version"] == READ_VERSION
                         and rec["gates"] == {name: row[f"gate_{name}"]
                                              for name in radar_common.GATE_NAMES})
         check(all(good) and len(good) == 2,
@@ -747,7 +751,7 @@ def card_path_checks() -> None:
                         card_block("Head of IVD Software RADAR-REASONS-BAD"))
         row = [r for r in env.rows() if "RADAR-REASONS-BAD" in (r["title"] or "")][0]
         rec = record(row["score_reasons"])
-        check(odd["code"] == 0 and row["tier"] == "top" and row["cv_match"] is not None
+        check(odd["code"] == 0 and row["tier"] == "question" and row["cv_match"] is not None
               and rec["reasons"] == [] and rec["dropped"] == 1,
               "an advert whose reply sends its reasons as a string is stored with its "
               "score and tier, no reasons and one counted")
@@ -820,7 +824,7 @@ def card_path_checks() -> None:
         runs = c.execute("SELECT COUNT(*) FROM runs WHERE workflow = 'inbox'").fetchone()[0]
         c.close()
         rec = record(rows[0]["score_reasons"]) if rows else {"reasons": []}
-        check(got["code"] == 0 and len(rows) == 1 and rows[0]["tier"] == "top"
+        check(got["code"] == 0 and len(rows) == 1 and rows[0]["tier"] == "question"
               and rec["reasons"] == [{"reason": "Rate \ufffd fails", "quote": None,
                                       "quote_dropped": "empty"}]
               and rows[0]["one_line_why"] == "Fits \ufffd well."
@@ -1206,9 +1210,13 @@ def no_rescore_checks() -> None:
     with fresh() as env:
         rec = reasons_record([{"reason": "The rate", "quote": "£500 per day",
                                "quote_dropped": None}], gates=ALL_PASS)
-        oid = env.role(title="Director D", company="Delta Diagnostics", description=None,
+        # Read in full, so the re-sort judges their Rate (a card score has no
+        # Rate verdict since 30 Nov).
+        advert_d = "Director D. Day rate £500 per day."
+        oid = env.role(title="Director D", company="Delta Diagnostics", description=advert_d,
                        salary_rate="£500 per day", pay_currency="GBP", pay_period="day",
-                       pay_min=500.0, pay_max=500.0, score_reasons=rec)
+                       pay_min=500.0, pay_max=500.0, score_reasons=rec, score_basis="spec",
+                       description_hash=radar_common.description_version(advert_d))
         # A stated figure that passes, stored as code writes it, so the regate
         # leaves its gates as the score gave them. (A role with no figure on
         # file is not stated now, which a regate writes on a row that held a
@@ -1217,14 +1225,15 @@ def no_rescore_checks() -> None:
                   "pay_period": "day", "pay_min": 800.0, "pay_max": 800.0}
         judged, _pay = regate_rates.judge_row(
             {**pay800, "tier": "top", "gate_sector": 1, "gate_cv": 1,
-             "gate_location": 1, "cv_match": 80}, FLOORS, CFG)
+             "gate_location": 1, "cv_match": 80, "score_basis": "spec"}, FLOORS, CFG)
         steady = env.role(title="Director F", company="Phi Diagnostics", description=None,
                           **pay800, **{k: judged[k] for k in (
                               "gate_rate", "gate_rate_note", "rate_stated",
                               "rate_value", "rate_basis", "rate_band")},
                           score_reasons=reasons_record(
                               [{"reason": "The rate", "quote": "£800 per day",
-                                "quote_dropped": None}], gates=ALL_PASS))
+                                "quote_dropped": None}], gates=ALL_PASS),
+                          score_basis="spec")
         conn = radar_common.get_db(env.db)
         res = regate_rates.regate(conn, CFG, FLOORS, write=True)
         conn.close()
@@ -1268,7 +1277,7 @@ def no_rescore_checks() -> None:
              "quote_dropped": None}], gates=ALL_PASS)
         oid = env.role(title="Director E", company="Epsilon Diagnostics", description=None,
                        location="Remote", salary_rate="", rate_band="unstated",
-                       score_reasons=rec)
+                       score_reasons=rec, score_basis="spec")
         conn = radar_common.get_db(env.db)
         row = dict(conn.execute("SELECT * FROM opportunities WHERE id = ?", (oid,)).fetchone())
         page = {"description": "A role. Day rate £400 per day.", "employment_type": "",

@@ -35,6 +35,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import radar_common
+import advert_rules
 import cv_store
 import engagement
 
@@ -176,15 +177,19 @@ def derive_tier(gates: dict, cv_match=None, is_real_role: bool = True,
     so the same four states always give the same tier.
 
     Each gate is True (passes), False (fails), radar_common.NOT_STATED (the
-    advert gives nothing to judge, neither a pass nor a fail) or None (not
-    judged). Only Rate can be not stated today.
+    advert gives nothing to judge, neither a pass nor a fail),
+    radar_common.NOT_READ (scored on the card, the advert not read yet,
+    neither a pass nor a fail) or None (not judged). Rate and Location can be
+    not stated, and both are not read yet on a card score.
 
-    - Top prospects: Sector, CV and Location pass, and Rate passes or is not
-      stated.
+    - Top prospects: the advert has been read, Sector and CV pass, and
+      Location and Rate each pass or are not stated. Top prospects only ever
+      holds a role whose full description has been read and scored.
     - One question away: Sector and CV pass, and exactly one of Location and
-      Rate fails. Location and Rate are movable, one conversation can shift
-      them. Sector and CV are fixed, no question turns a software house into
-      an IVD firm. A rate under its floor is one question away whatever its
+      Rate fails, or the advert is not read yet (Location and Rate not read
+      yet). Location and Rate are movable, one conversation can shift them.
+      Sector and CV are fixed, no question turns a software house into an
+      IVD firm. A rate under its floor is one question away whatever its
       basis.
     - Reading: everything else, Sector or CV failing, Location and Rate both
       failing, or a gate the tier needs that was never judged.
@@ -207,11 +212,19 @@ def derive_tier(gates: dict, cv_match=None, is_real_role: bool = True,
     def passes(name):
         return gates.get(name) is True
 
+    def open_to(name):
+        # A pass, or nothing to judge, which is never a fail.
+        return passes(name) or gates.get(name) == radar_common.NOT_STATED
+
     if not (passes("sector") and passes("cv")):
         return out
+    if any(gates.get(name) == radar_common.NOT_READ for name in MOVABLE_GATES):
+        # Passed on the card, and the advert not read yet: waiting, over the
+        # day's cap, or a fetch that failed.
+        out["tier"] = "question"
+        return out
     movable_failed = [name for name in MOVABLE_GATES if gates.get(name) is False]
-    if (not movable_failed and passes("location")
-            and (passes("rate") or gates.get("rate") == radar_common.NOT_STATED)):
+    if not movable_failed and all(open_to(name) for name in MOVABLE_GATES):
         out["tier"] = "top"
     elif len(movable_failed) == 1:
         out["tier"] = "question"
@@ -784,7 +797,8 @@ def score_opportunity(opp: dict, system_blocks: list, config: dict, mock_fn=None
                       floors: dict | None = None,
                       thresholds: dict | None = None,
                       basis: str = radar_common.SCORE_BASIS_CARD,
-                      fee=None):
+                      fee=None, hand: bool = False,
+                      read_prefs: dict | None = None):
     """Score one opportunity. Returns (normalised_dict_or_None, usage, note).
 
     The normalised dict uses the database column names. combined is
@@ -821,6 +835,14 @@ def score_opportunity(opp: dict, system_blocks: list, config: dict, mock_fn=None
     without a list of asks is not a score, and neither is one that cannot be
     read for any other reason. Both come back as no score, a note and the
     usage, because the reply has been paid for.
+
+    Read the advert first (30 Nov). A card score judges Sector and CV match
+    and leaves Location and Rate not read yet. A full description's score
+    judges them in code from the advert (advert_rules): Location from its
+    working pattern, an office in London against london_office_days_max
+    (read_prefs, from the preferences file when not passed), and Rate from the
+    figure its pay line states, which then goes on file (pay_from_description)
+    unless the role was added by hand (hand), whose rate Luke entered.
     """
     spec = basis == radar_common.SCORE_BASIS_SPEC
     user = "Score this opportunity.\n\n" + json.dumps(opp, ensure_ascii=False)
@@ -835,20 +857,78 @@ def score_opportunity(opp: dict, system_blocks: list, config: dict, mock_fn=None
         return None, usage, "the reply had no list of asks, so it was not used"
     if not spec:
         return _finish_score(parsed, usage, opp, system_blocks, config, floors,
-                             thresholds, basis, fee)
+                             thresholds, basis, fee, hand, read_prefs)
     # A full description's reply has been paid for by now. Whatever in it
     # cannot be read is a failed score with a note and its usage, never an
     # exception that loses the usage on the way out.
     try:
         return _finish_score(parsed, usage, opp, system_blocks, config, floors,
-                             thresholds, basis, fee)
+                             thresholds, basis, fee, hand, read_prefs)
     except Exception as err:  # noqa: BLE001  see above
         return None, usage, ("the reply could not be read "
                              f"({type(err).__name__})")
 
 
+def _read_gates(parsed: dict, opp: dict, config: dict, floors: dict, fee,
+                hand: bool, read_prefs: dict | None, gate) -> dict:
+    """Location and Rate for a full description read and scored, judged in
+    code from the advert (advert_rules). Returns the columns they set, the
+    two gate values for derive_tier, the pay verdict, the working pattern and
+    the pay line, and the figure the description states when it is to go on
+    file."""
+    description = str(opp.get("description") or "")
+    read_prefs = read_prefs or radar_common.read_read_prefs(config)
+    sanitise = radar_common.sanitise_free_text
+    pattern = advert_rules.working_pattern(
+        description, parsed.get("work_pattern_quote"), parsed.get("office_days"))
+    location = advert_rules.judge_location(
+        opp.get("location"), pattern, gate("gate_location"),
+        sanitise(str(parsed.get("gate_location_note", "")).strip()),
+        str(parsed.get("location_class") or ""),
+        read_prefs["london_office_days_max"])
+    line, figure = advert_rules.description_pay(description, parsed.get("rate_quote"))
+    on_file = (opp.get("pay_currency"), opp.get("pay_period"),
+               opp.get("pay_min"), opp.get("pay_max"))
+    from_description = None
+    words = str(opp.get("salary_rate") or "")
+    if figure is not None and not hand:
+        # The advert's own figure is the pay. It goes on file with where it
+        # came from, so the re-sort and every page judge the same figure.
+        on_file = (figure["currency"], figure["period"], figure["min"], figure["max"])
+        from_description = {
+            "pay_currency": figure["currency"], "pay_period": figure["period"],
+            "pay_min": figure["min"], "pay_max": figure["max"],
+            "pay_source": "description",
+            "day_rate": radar_common.convert_to_day_rate(*on_file, config),
+            "salary_rate": words or figure["text"],
+        }
+        words = line["quote"]
+    pay = radar_common.gate_pay(*on_file, floors, config, fee=fee)
+    note = None
+    if (pay.get("gate") is None and not hand
+            and pay.get("band") not in ("unconverted", "fixed")):
+        quote = line.get("quote")
+        if line.get("from") == "unverified":
+            note = ("The pay line the scorer gave is not in the advert's words, "
+                    "so the rate was not judged.")
+        elif quote and line.get("from") == "disagrees":
+            # The scorer found no pay where the pattern reader found a figure,
+            # which may be a bonus or a budget, so nothing is judged and the
+            # figure is not quoted as the advert's pay.
+            note = "A figure in the advert may not be the pay, so it was not judged."
+        elif quote and re.search(r"[0-9]", quote):
+            note = (f"{advert_rules.quoted(quote)}. Not read as a day rate or a "
+                    "salary, so it was not judged.")
+        elif quote and line.get("from") in ("model", "pattern"):
+            words = quote
+    return {"location": location, "pattern": pattern, "line": line, "pay": pay,
+            "words": words, "from_description": from_description,
+            "note": note or advert_rules.rate_note(pay, words)}
+
+
 def _finish_score(parsed: dict, usage: dict, opp: dict, system_blocks,
-                  config: dict, floors, thresholds, basis: str, fee=None):
+                  config: dict, floors, thresholds, basis: str, fee=None,
+                  hand: bool = False, read_prefs: dict | None = None):
     """What score_opportunity does once the reply has been parsed.
 
     Kept apart so that a full description's reply, which has been paid for by
@@ -906,16 +986,41 @@ def _finish_score(parsed: dict, usage: dict, opp: dict, system_blocks,
     floors = floors or radar_common.read_rate_floors(config)
     # fee is a role added by hand from Upwork's, taken off first
     # (hand_roles.fee_for); None for every other role.
-    pay = radar_common.gate_pay(opp.get("pay_currency"), opp.get("pay_period"),
-                                opp.get("pay_min"), opp.get("pay_max"),
-                                floors, config, fee=fee)
-    gates = {"sector": gate("gate_sector"),
-             "cv": cv_gate(cv, thresholds["pass"]),
-             "location": gate("gate_location"),
-             "rate": rate_gate(pay)}
-    rate_basis, rate_value = pay["basis"], pay["figure"]
-    rate_stated = 0 if pay["gate"] is None else 1
-    gate_rate_note = rate_gate_note(pay)
+    read = None
+    if spec:
+        # The advert has been read: Location and Rate are judged in code from
+        # what it says (advert_rules).
+        read = _read_gates(parsed, opp, config, floors, fee, hand, read_prefs, gate)
+        pay = read["pay"]
+        gates = {"sector": gate("gate_sector"),
+                 "cv": cv_gate(cv, thresholds["pass"]),
+                 "location": read["location"]["gate"],
+                 "rate": rate_gate(pay)}
+        read_cols = {
+            "gate_location": radar_common.gate_column(gates["location"]),
+            "gate_location_note": read["location"]["note"],
+            "location_stated": read["location"]["stated"],
+            "gate_rate": radar_common.gate_column(gates["rate"]),
+            "gate_rate_note": read["note"],
+            "rate_stated": 0 if pay["gate"] is None else 1,
+            "rate_value": pay["figure"],
+            "rate_basis": pay["basis"] or None,
+        }
+    else:
+        # The card alone: Location and Rate wait for the advert, neither a
+        # pass nor a fail, and nothing is said of them. The pay on the card
+        # gives the band only, which the market panel reads.
+        pay = radar_common.gate_pay(opp.get("pay_currency"), opp.get("pay_period"),
+                                    opp.get("pay_min"), opp.get("pay_max"),
+                                    floors, config, fee=fee)
+        gates = {"sector": gate("gate_sector"),
+                 "cv": cv_gate(cv, thresholds["pass"]),
+                 "location": radar_common.NOT_READ,
+                 "rate": radar_common.NOT_READ}
+        read_cols = {"gate_location": None, "gate_location_note": None,
+                     "location_stated": None, "gate_rate": None,
+                     "gate_rate_note": None, "rate_stated": None,
+                     "rate_value": None, "rate_basis": None}
     real = is_real(gates["sector"], cv, thresholds["floor"])
     tier_info = derive_tier(gates, cv, real, thresholds["floor"])
 
@@ -930,23 +1035,18 @@ def _finish_score(parsed: dict, usage: dict, opp: dict, system_blocks,
         "gate_sector_note": sanitise(str(parsed.get("gate_sector_note", "")).strip()),
         "gate_cv": None if gates["cv"] is None else int(gates["cv"]),
         "gate_cv_note": sanitise(str(parsed.get("gate_cv_note", "")).strip()),
-        "gate_location": None if gates["location"] is None else int(gates["location"]),
-        "gate_location_note": sanitise(str(parsed.get("gate_location_note", "")).strip()),
-        "gate_rate": radar_common.gate_column(gates["rate"]),
-        "gate_rate_note": gate_rate_note,
+        **read_cols,
         "tier": tier_info["tier"],
         "failed_gates": json.dumps(tier_info["failed_gates"]),
         "filter_reason": tier_info["filter_reason"],
         # Code's question, about the one gate that fails. The scorer is not
         # asked for one, because it cannot know whether the rate is stated.
-        "question_text": (question_for(gates)
+        # A role waiting for its advert to be read has none.
+        "question_text": ((question_for(gates) or None)
                           if tier_info["tier"] == "question" else None),
-        "rate_stated": rate_stated,
-        "rate_value": rate_value,
         # The gate's band, above, close, below, unstated, fixed or
         # unconverted, so the page can say Check the rate where it is.
         "rate_band": pay["band"],
-        "rate_basis": rate_basis or None,
         "ir35": (str(parsed.get("ir35") or "").strip().lower() or None),
         "location_class": (str(parsed.get("location_class") or "").strip().lower() or None),
         # Off the advert, clamped to the three allowed words. The note is
@@ -974,7 +1074,11 @@ def _finish_score(parsed: dict, usage: dict, opp: dict, system_blocks,
         counts["dropped"] = dropped
         description_hash = radar_common.description_version(
             opp.get("description"))
+        pattern = dict(read["pattern"], london=read["location"]["london"])
         scored.update({
+            # The figure the advert's pay line states, for the writer to put
+            # on file, or None to keep the pay on file as it is.
+            "pay_from_description": read["from_description"],
             "asks": asks,
             "description_hash": description_hash,
             # Exactly what the model wrote, never run through the voice
@@ -1004,7 +1108,13 @@ def _finish_score(parsed: dict, usage: dict, opp: dict, system_blocks,
                                > CV_LINE_TEXT_MAX},
                 "description_hash": description_hash,
                 "asks": asks, "counts": counts,
-                "rate_quote": None, "rate_quote_from": None,
+                # The pay line, held to the description (advert_rules.rate_line).
+                "rate_quote": read["line"]["quote"],
+                "rate_quote_from": read["line"]["from"],
+                # What the advert says about where and how often the work is
+                # done, kept so that a re-sort can judge an office in London
+                # again when the most office days change, with no model call.
+                "work_pattern": pattern,
             },
         })
     if cv is None:

@@ -304,6 +304,23 @@ _MIGRATIONS = (
     # which comes off the rate before the Rate gate. It starts from the Settings
     # figure and the role keeps its own. NULL on every other row.
     ("opportunities", "upwork_fee", "REAL"),
+    # Read the advert first (30 Nov). Location is judged only once the advert's
+    # full description has been read and scored, and location_stated says what
+    # that read found: 1 when the advert says where or how often the work is
+    # done, 0 when it says nothing about it, which is not stated and never a
+    # fail. NULL on a card score and on every score made before this, the
+    # honest answer for a Location nobody judged from the advert.
+    ("opportunities", "location_stated", "INTEGER"),
+    # The automatic read (auto_read.py). auto_read is waiting when the inbox
+    # queued a new role whose card passed Sector and CV match, trying while the
+    # reader has it, then read, failed or skipped, once and never again.
+    # auto_read_at is when the reader took it, which the daily cap counts, and
+    # auto_read_note says why a read failed or was skipped. NULL on every row
+    # the inbox never queued, every row on file when they arrive among them,
+    # because roles already stored are read only through scripts/read_first.py.
+    ("opportunities", "auto_read", "TEXT"),
+    ("opportunities", "auto_read_at", "TEXT"),
+    ("opportunities", "auto_read_note", "TEXT"),
 )
 
 # What the score record says about a row scored before the record existed.
@@ -1876,6 +1893,74 @@ def thresholds_fell_back() -> bool:
     return _THRESHOLDS_KEY in _WARNED
 
 
+# Read the advert first (30 Nov). Two labelled lines beside cv_pass_score and
+# cv_floor_score, read the same way: the most office days a week Luke accepts
+# in London, and the most automatic reads in one day. These are only what is
+# used when the preferences file cannot supply them.
+DEFAULT_LONDON_OFFICE_DAYS = 3
+DEFAULT_AUTO_READ_CAP = 50
+
+_READ_LINES = (
+    ("london_office_days_max", DEFAULT_LONDON_OFFICE_DAYS, 0, 5),
+    ("auto_read_daily_cap", DEFAULT_AUTO_READ_CAP, 0, 1000),
+)
+_READ_KEY = "read-first"
+
+
+def read_fell_back() -> bool:
+    """True when this process found a read-first line missing or unreadable."""
+    return _READ_KEY in _WARNED
+
+
+def read_read_prefs(config: dict | None = None) -> dict:
+    """{"london_office_days_max": 3, "auto_read_daily_cap": 50} from the file.
+
+    Two labelled lines in the preferences file, live copy first and the
+    tracked template second, each a whole number. Like read_score_thresholds
+    this never raises: a line that is missing, not a whole number or out of its
+    range takes its default, and whatever went wrong is one WARNING per run
+    naming every line concerned, because the hourly inbox run must never stop
+    over a preference.
+    """
+    out = {key: default for key, default, _low, _high in _READ_LINES}
+    try:
+        config = config or load_config()
+        prefs_rel = config.get("prefs_file", "config/profile/preferences.md")
+        text = where = None
+        for path in (REPO_ROOT / prefs_rel,
+                     REPO_ROOT / "config" / "preferences.template.md"):
+            if path.exists():
+                text, where = path.read_text(encoding="utf-8-sig"), path
+                break
+        if text is None:
+            _warn_once(_READ_KEY, "No preferences file found for the read-first "
+                       "lines, using " + ", ".join(
+                           f"{key} {default}" for key, default, _l, _h in _READ_LINES) + ".")
+            return out
+        problems = []
+        for key, default, low, high in _READ_LINES:
+            match = re.search(rf"^{key}:[ \t]*([0-9]+)[ \t]*\r?$", text,
+                              re.IGNORECASE | re.MULTILINE)
+            if match and low <= int(match.group(1)) <= high:
+                out[key] = int(match.group(1))
+                continue
+            seen = re.search(rf"^[^\w\n]*{key}\b[^\n]*$", text,
+                             re.IGNORECASE | re.MULTILINE)
+            if seen:
+                problems.append(f"The {key} line {seen.group(0).strip()[:60]!r} is "
+                                f"not a whole number from {low} to {high}, using {default}.")
+            else:
+                problems.append(f"There is no {key} line, using {default}.")
+        if problems:
+            _warn_once(_READ_KEY, f"The read-first lines in {where} fell back to "
+                       "the defaults. " + " ".join(problems))
+    except Exception as err:  # noqa: BLE001  never stop the hourly run over a preference
+        _warn_once(_READ_KEY, "The read-first lines could not be read "
+                   f"({type(err).__name__}), using the defaults.")
+        out = {key: default for key, default, _low, _high in _READ_LINES}
+    return out
+
+
 def read_score_thresholds(config: dict | None = None) -> dict:
     """The CV pass mark and the Filtered floor, {"pass": 70, "floor": 40}.
 
@@ -2425,22 +2510,50 @@ def pay_on_file(currency, period, pay_min, pay_max) -> bool:
 
 # ------------------------------------------------------------- gate states
 #
-# A gate has one of four states. Passes and fails are the two verdicts. Not
+# A gate has one of five states. Passes and fails are the two verdicts. Not
 # stated means the advert gives nothing for the gate to judge, which is
 # neither a pass nor a fail and is the first question to ask. Not judged
-# means no verdict is on file at all.
+# means no verdict is on file at all. Not read yet (30 Nov) means the role was
+# scored on its alert card alone, so nothing is known yet of what the advert
+# says, and it too is neither a pass nor a fail.
 #
-# Only Rate can be not stated today, and code decides it, never the scorer:
-# a rate with no figure on file (pay_on_file) is not stated, and the gate
-# column holds NULL with rate_stated 0. Sector or Location could carry not
-# stated later by adding a check of their own to STATABLE_GATES; every reader
-# below, the tier included, follows from that one table.
+# Rate and Location can be not stated, and code decides it, never the scorer:
+# a rate with no figure on file (pay_on_file) is not stated, the gate column
+# NULL with rate_stated 0, and an advert read in full that says nothing about
+# where or how often the work is done leaves Location not stated, the column
+# NULL with location_stated 0 (owner, 17 Nov). Every reader below, the tier
+# included, follows from STATABLE_GATES and READ_GATES.
 
 PASSES, FAILS, NOT_STATED, NOT_JUDGED = "passes", "fails", "not stated", "not judged"
+NOT_READ = "not read yet"
+
+# The gates that wait for the advert's full description. A score made on the
+# card judges Sector and CV match and leaves these two not read yet.
+READ_GATES = ("location", "rate")
 
 # What code writes beside a rate the advert does not state. The mark says the
 # rest, "Rate not stated, that's your first question".
 RATE_NOT_STATED_NOTE = "No figure in the advert. That's your first question."
+# And beside a Location the advert says nothing about.
+LOCATION_NOT_STATED_NOTE = "No working pattern in the advert."
+
+
+def advert_read(row) -> bool:
+    """Was the score this row holds made on the advert's full description.
+
+    A role scored on its alert card alone is not read, whatever the card or an
+    older score said about Location and Rate, and so is a role whose stored
+    description has not been scored yet. A full description is stored before
+    it is scored, by Prepare application, the automatic read and Add a role
+    alike, so a score made on one (score_basis spec) is the advert read.
+    """
+    return str(_row_field(row, "score_basis") or "").strip().lower() == SCORE_BASIS_SPEC
+
+
+def _location_silent(row: dict) -> bool:
+    # Only a read advert can say nothing, and location_stated 0 is code's
+    # record that it did. NULL is a Location judged before this was kept.
+    return row.get("location_stated") == 0 and advert_read(row)
 
 
 def _rate_silent(row: dict) -> bool:
@@ -2458,18 +2571,23 @@ def _rate_silent(row: dict) -> bool:
                            row.get("pay_min"), row.get("pay_max"))
 
 
-STATABLE_GATES = {"rate": _rate_silent}
+STATABLE_GATES = {"rate": _rate_silent, "location": _location_silent}
 
 
 def gate_state(row: dict, gate: str) -> str:
-    """One gate's state for a stored row: passes, fails, not stated or not
-    judged. A gate that can be not stated reads so once the row has been
-    scored and the advert gives nothing for it, whatever verdict an older
-    score stored, so a rate with no figure never shows a pass or a fail."""
+    """One gate's state for a stored row: passes, fails, not stated, not
+    judged or not read yet. Location and Rate read not read yet on a role
+    that has been scored but not on its full description, whatever an older
+    card score stored for them, so a card never passes or fails either. A gate
+    that can be not stated reads so once the row has been scored and the
+    advert gives nothing for it, whatever verdict an older score stored, so a
+    rate with no figure never shows a pass or a fail."""
     value = row.get(f"gate_{gate}")
     silent = STATABLE_GATES.get(gate)
     scored = (value is not None or row.get("tier") is not None
               or row.get(f"{gate}_stated") is not None)
+    if gate in READ_GATES and scored and not advert_read(row):
+        return NOT_READ
     if silent is not None and scored and silent(row):
         return NOT_STATED
     if value is None:
@@ -2478,8 +2596,10 @@ def gate_state(row: dict, gate: str) -> str:
 
 
 def gate_flag(state: str):
-    """A state as derive_tier reads it: True, False, NOT_STATED or None."""
-    return {PASSES: True, FAILS: False, NOT_STATED: NOT_STATED}.get(state)
+    """A state as derive_tier reads it: True, False, NOT_STATED, NOT_READ or
+    None."""
+    return {PASSES: True, FAILS: False, NOT_STATED: NOT_STATED,
+            NOT_READ: NOT_READ}.get(state)
 
 
 def gate_column(value):

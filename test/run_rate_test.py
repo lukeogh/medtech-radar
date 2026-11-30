@@ -102,26 +102,34 @@ rc.push_ntfy = _no_push
 # ------------------------------------------------------------- the scorer
 
 def reply(**over) -> str:
-    """A scorer reply. It carries a rate verdict and a question on purpose,
-    the old shape, to show code reads neither."""
+    """A scorer reply for a full description, the advert read (read the advert
+    first, 30 Nov: a card score judges neither Location nor Rate). It carries a
+    rate verdict and a question on purpose, the old shape, to show code reads
+    neither. The working pattern is outside London, so the scorer's Location
+    verdict stands."""
     base = {"company": "Acme Diagnostics", "role_title": "Head of Software",
-            "location": "London", "gate_sector": True, "gate_sector_note": "IVD",
+            "location": "Ghent, Belgium", "gate_sector": True, "gate_sector_note": "IVD",
             "cv_match": 84, "gate_cv_note": "fits", "gate_location": True,
             "gate_location_note": "hybrid", "location_class": "hybrid",
             "gate_rate": False, "gate_rate_note": "below the floor, says the model",
             "rate_stated": True, "rate_value": 1, "rate_basis": "day-rate",
             "question_text": "What is the day rate on offer?",
-            "one_line_why": "A fair fit.", "engagement_type": "permanent"}
+            "one_line_why": "A fair fit.", "engagement_type": "permanent",
+            "asks": [], "rate_quote": "",
+            "work_pattern_quote": "Hybrid, two days a week in Ghent.", "office_days": 2}
     base.update(over)
     return json.dumps(base)
 
 
 def score(pay: dict, **over) -> dict:
     opp = {"title": "Head of Software", "company": "Acme Diagnostics",
-           "location": "London", "salary_rate": pay.get("text", ""), **{
-               k: pay.get(k) for k in ("pay_currency", "pay_period", "pay_min", "pay_max")}}
+           "location": "Ghent, Belgium", "salary_rate": pay.get("text", ""), **{
+               k: pay.get(k) for k in ("pay_currency", "pay_period", "pay_min", "pay_max")},
+           "basis": "spec",
+           "description": "Hybrid, two days a week in Ghent. We build IVD software."}
     got, _usage, note = score_item.score_opportunity(
-        opp, [], CFG, mock_fn=lambda _u: reply(**over), floors=FLOORS, thresholds=TH)
+        opp, [], CFG, mock_fn=lambda _u: reply(**over), floors=FLOORS, thresholds=TH,
+        basis="spec")
     assert got is not None, note
     return got
 
@@ -136,13 +144,16 @@ def scorer_checks() -> None:
     usd = score({"pay_currency": "USD", "pay_period": "year", "pay_min": 200000,
                  "pay_max": 200000, "text": "$200k"})
     check(above["gate_rate"] == 1 and above["rate_stated"] == 1
-          and "at or above" in above["gate_rate_note"] and "judged in code" in above["gate_rate_note"],
-          "a stated figure at or above its floor passes, in code, though the reply said fail")
-    check(below["gate_rate"] == 0 and below["rate_stated"] == 1 and "below" in below["gate_rate_note"],
+          and "At or above your £750 a day floor" in above["gate_rate_note"]
+          and "£800-£850 per day" in above["gate_rate_note"],
+          "a stated figure at or above its floor passes, in code, though the reply said fail, "
+          "its reason quoting the pay words and the floor")
+    check(below["gate_rate"] == 0 and below["rate_stated"] == 1
+          and "Under your £100,000 a year salary floor" in below["gate_rate_note"],
           "a stated figure under its floor fails, in code")
     check(all(r["gate_rate"] is None and r["rate_stated"] == 0 and r["rate_basis"] == "unstated"
-              and r["rate_value"] is None and r["gate_rate_note"] == rc.RATE_NOT_STATED_NOTE
-              for r in (silent, words)),
+              and r["rate_value"] is None and r["gate_rate_note"].endswith(rc.RATE_NOT_STATED_NOTE)
+              for r in (silent, words)) and silent["gate_rate_note"] == rc.RATE_NOT_STATED_NOTE,
           "no figure and competitive with no figure are not stated (gate NULL, "
           "rate_stated 0, code's note), whatever the reply said")
     check(usd["gate_rate"] is None and usd["rate_stated"] == 0 and usd["rate_basis"] == "unstated"
@@ -173,38 +184,48 @@ def scorer_checks() -> None:
 
 def state_checks() -> None:
     fig = {"pay_currency": "GBP", "pay_period": "day", "pay_min": 800, "pay_max": 800}
+    read = {"score_basis": "spec"}
     rows = {
-        "passes": ({"tier": "top", "gate_rate": 1, **fig}, rc.PASSES),
-        "fails": ({"tier": "question", "gate_rate": 0, **fig}, rc.FAILS),
-        "old pass, no figure": ({"tier": "top", "gate_rate": 1, "rate_stated": 0}, NS),
-        "old fail, no figure": ({"tier": "reading", "gate_rate": 0}, NS),
-        "re-sorted, no figure": ({"tier": "top", "gate_rate": None, "rate_stated": 0}, NS),
+        "passes": ({"tier": "top", "gate_rate": 1, **fig, **read}, rc.PASSES),
+        "fails": ({"tier": "question", "gate_rate": 0, **fig, **read}, rc.FAILS),
+        "old pass, no figure": ({"tier": "top", "gate_rate": 1, "rate_stated": 0, **read}, NS),
+        "old fail, no figure": ({"tier": "reading", "gate_rate": 0, **read}, NS),
+        "re-sorted, no figure": ({"tier": "top", "gate_rate": None, "rate_stated": 0, **read}, NS),
         "never scored": ({}, rc.NOT_JUDGED),
         "monthly figure": ({"tier": "reading", "gate_rate": 0, "pay_currency": "GBP",
-                            "pay_period": "month", "pay_min": 7300, "pay_max": 7300}, NS),
+                            "pay_period": "month", "pay_min": 7300, "pay_max": 7300, **read}, NS),
+        "a card score's pass": ({"tier": "top", "gate_rate": 1, **fig,
+                                 "score_basis": "card"}, rc.NOT_READ),
     }
     for label, (row, want) in rows.items():
         got = rc.gate_state(row, "rate")
         check(got == want, f"gate_state reads {label} as {want} (got {got})")
-    check(rc.gate_state({"tier": "top", "gate_location": None}, "location") == rc.NOT_JUDGED
-          and rc.gate_state({"tier": "top", "gate_sector": 0}, "sector") == rc.FAILS,
-          "Sector and Location cannot be not stated today, a missing verdict is not judged")
-    check(set(rc.STATABLE_GATES) == {"rate"},
-          "only Rate is in the table of gates that can be not stated, so Sector or "
-          "Location join it with one entry")
+    check(rc.gate_state({"tier": "top", "gate_location": None, **read}, "location") == rc.NOT_JUDGED
+          and rc.gate_state({"tier": "top", "gate_location": None, "location_stated": 0,
+                             **read}, "location") == NS
+          and rc.gate_state({"tier": "top", "gate_sector": 0, **read}, "sector") == rc.FAILS,
+          "Location read in full can be not stated (owner, 17 Nov), Sector cannot, and a "
+          "missing verdict is not judged")
+    check(set(rc.STATABLE_GATES) == {"rate", "location"},
+          "Rate and Location are in the table of gates that can be not stated")
 
 
 # ------------------------------------------------------------------ tiers
 
 def reference(g: dict, cv=84, real=True, floor=40) -> str:
-    """The brief's rule, written apart from the code."""
+    """The briefs' rule, written apart from the code: this one's, and read
+    the advert first's (30 Nov), where a card score leaves Location and Rate
+    not read yet and Location read in full can be not stated."""
     if cv is not None and cv < floor:
         return "filtered"
     if not real:
         return "filtered"
     p = lambda n: g[n] is True  # noqa: E731
     f = lambda n: g[n] is False  # noqa: E731
-    if p("sector") and p("cv") and p("location") and (p("rate") or g["rate"] == NS):
+    ok = lambda n: g[n] is True or g[n] == NS  # noqa: E731
+    if p("sector") and p("cv") and rc.NOT_READ in (g["location"], g["rate"]):
+        return "question"
+    if p("sector") and p("cv") and ok("location") and ok("rate"):
         return "top"
     if p("sector") and p("cv") and (f("location") + f("rate")) == 1:
         return "question"
@@ -236,7 +257,8 @@ def tier_checks() -> None:
     wrong = 0
     total = 0
     states = (True, False, None)
-    for combo in itertools.product(states, states, states, (True, False, None, NS)):
+    movable = (True, False, None, NS, rc.NOT_READ)
+    for combo in itertools.product(states, states, movable, movable):
         g = dict(zip(rc.GATE_NAMES, combo))
         for cv in (None, 10, 39, 40, 69, 70, 100):
             for real in (True, False):
@@ -276,10 +298,12 @@ def question_checks() -> None:
 # ---------------------------------------------------------------- re-sort
 
 def seed(conn, **cols) -> int:
+    # Read in full: the rate rules here are those of a role whose advert has
+    # been read (a card score judges no Rate since 30 Nov).
     row = {"url_hash": f"rate-{len(cols)}-{os.urandom(4).hex()}",
            "first_seen": "2026-11-01T09:00:00Z", "last_seen": "2026-11-01T09:00:00Z",
            "cv_match": 84, "gate_sector": 1, "gate_cv": 1, "gate_location": 1,
-           "scored_at": "2026-11-02T09:00:00Z", **cols}
+           "scored_at": "2026-11-02T09:00:00Z", "score_basis": "spec", **cols}
     conn.execute(f"INSERT INTO opportunities ({', '.join(row)}) VALUES"
                  f" ({', '.join('?' for _ in row)})", tuple(row.values()))
     conn.commit()
@@ -346,7 +370,7 @@ def resort_checks(tmp: Path) -> None:
     check(s["tier"] == "top" and s["question_text"] is None,
           "a role passing the rest with its rate failed by the scorer and no figure is a Top prospect with no question")
     mh, ac = row(conn, ids["under_floor"]), row(conn, ids["over_floor"])
-    check(mh["tier"] == "reading" and mh["gate_rate"] == 0 and "below" in mh["gate_rate_note"],
+    check(mh["tier"] == "reading" and mh["gate_rate"] == 0 and "Under" in mh["gate_rate_note"],
           "the stated salary under the floor with location failing stays in Reading with a Rate cross")
     check(ac["tier"] == "reading" and ac["gate_rate"] == 1,
           "the stated salary over the floor with sector failing stays in Reading with a Rate tick")
@@ -404,7 +428,7 @@ def page_checks() -> None:
          "gate_sector": 1, "gate_cv": 1, "gate_location": 1, "gate_rate": 0,
          "gate_rate_note": "rate unstated, that's your first question", "rate_stated": 0,
          "one_line_why": "A strong fit on the evidence.", "cv_match": 84,
-         "question_text": "What is the day rate?"}
+         "question_text": "What is the day rate?", "score_basis": "spec"}
     row = jobs_page.row_html(o, "open", None, rc.now_iso())
     check('class="mk ' not in row and "Rate passes" not in row and "Rate fails" not in row
           and "Rate not stated" not in row,
@@ -450,9 +474,10 @@ def prompt_checks() -> None:
           "the scorer prompt asks for no rate verdict, no rate note and no question")
     check("Rate is judged in code" in card and "v2.1, 16 November 2026" in card,
           "it says Rate is code's, and its header carries the new version")
-    check(rc.prompt_version() == NEW_VERSION,
-          f"the prompt version is {NEW_VERSION}, stamped on every score from now on "
-          f"(got {rc.prompt_version()})")
+    import mocks
+    check(rc.prompt_hash(mocks.prompt_before_read(text)) == NEW_VERSION,
+          f"the prompt as this change left it is {NEW_VERSION}, and read the advert first "
+          f"(30 Nov) is the one edit since ({rc.prompt_version()})")
 
 
 def main(argv=None) -> int:

@@ -625,14 +625,16 @@ def company_html(conn, s: dict, others: list | None = None) -> str:
                  f'<span class="meta"><span data-watch-line="{cid}">{esc(watch_line)}</span> '
                  f'<span data-contact-line="{cid}">{esc(contact)}</span></span>')
     roles = conn.execute(
-        "SELECT id, title, tier, applied_at, location FROM opportunities WHERE company_id = ?"
+        "SELECT id, title, tier, applied_at, location, score_basis FROM opportunities"
+        " WHERE company_id = ?"
         " AND closed_at IS NULL AND dismissed_at IS NULL AND expired_at IS NULL"
         " ORDER BY first_seen DESC LIMIT 6", (c["id"],)).fetchall()
     if roles:
+        import advert_rules
         tiers = {"top": "Top prospect", "question": "One question away", "reading": "Reading", "filtered": "Filtered"}
         lis = "".join(f'<li><a href="/jobs/{r["id"]}">{esc(r["title"] or "A role")}</a><span class="meta">'
                       + page_frame.divided(["Applied" if r["applied_at"] else
-                                           esc(tiers.get(r["tier"] or "", "Not scored")),
+                                           esc(tiers.get(advert_rules.shown_tier(r) or "", "Not scored")),
                                            esc(r["location"] or "")])
                       + '</span></li>' for r in roles)
         parts.append(f'<h3>Roles on Jobs</h3><ul>{lis}</ul>')

@@ -45,6 +45,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
 import radar_common as rc  # noqa: E402
+import advert_rules  # noqa: E402
 import score_item  # noqa: E402
 import hand_roles  # noqa: E402
 
@@ -52,7 +53,12 @@ import hand_roles  # noqa: E402
 # gate again from the stored CV match (cv_gate_again). Everything else leaves
 # them as they are. The note is a column here so that a gate the re-sort flips
 # gets code's words beside it, and the row is kept in score_history first.
-_GATE_COLS = ("gate_cv", "gate_cv_note", "gate_rate", "gate_rate_note", "rate_stated", "rate_value",
+# Location's three columns are here because a role scored on its card alone
+# holds no Location or Rate verdict (read the advert first, 30 Nov), and one an
+# older card score stored is cleared, and because an office in London is judged
+# again from the pattern its score kept when the most office days change.
+_GATE_COLS = ("gate_cv", "gate_cv_note", "gate_location", "gate_location_note",
+              "location_stated", "gate_rate", "gate_rate_note", "rate_stated", "rate_value",
               "rate_basis", "rate_band", "tier", "failed_gates",
               "filter_reason", "question_text")
 
@@ -77,8 +83,18 @@ def cv_gate_note(cv_match, pass_mark) -> str:
 def judge_row(row: dict, floors: dict, config: dict | None = None,
               thresholds: dict | None = None,
               cv_gate_again: bool = False,
-              money: dict | None = None) -> tuple[dict, dict]:
+              money: dict | None = None,
+              read_prefs: dict | None = None) -> tuple[dict, dict]:
     """The rate gate and the tier for one row, from its stored columns.
+
+    Read the advert first (30 Nov). A row scored on its card alone has no
+    Location or Rate verdict, whatever an older score stored: both are not
+    read yet, their columns are cleared and the tier follows, One question
+    away where Sector and CV pass. A row read in full keeps its Location,
+    except an office in London, which is judged again from the working
+    pattern its score kept against london_office_days_max (read_prefs), and
+    its Rate is judged again from the pay on file, with the advert's own pay
+    wording in its reason.
 
     Returns (new, pay): new holds a value for every column in _GATE_COLS,
     pay is gate_pay's verdict, gate None when the row states no usable
@@ -122,19 +138,42 @@ def judge_row(row: dict, floors: dict, config: dict | None = None,
     pay = rc.gate_pay(row.get("pay_currency"), row.get("pay_period"),
                       row.get("pay_min"), row.get("pay_max"), floors, config,
                       money=money, fee=hand_roles.fee_for(row, money))
-    gates["rate"] = score_item.rate_gate(pay)
-    new.update(gate_rate=rc.gate_column(gates["rate"]),
-               gate_rate_note=score_item.rate_gate_note(pay),
-               rate_stated=0 if pay["gate"] is None else 1,
-               rate_value=pay["figure"], rate_basis=pay["basis"],
-               rate_band=pay["band"])
+    if not rc.advert_read(row):
+        # Scored on the card alone: nothing is judged of Location or Rate
+        # until the advert is read. The band stays, for the market panel.
+        gates["location"] = gates["rate"] = rc.NOT_READ
+        new.update(gate_location=None, gate_location_note=None,
+                   location_stated=None, gate_rate=None, gate_rate_note=None,
+                   rate_stated=None, rate_value=None, rate_basis=None,
+                   rate_band=pay["band"])
+    else:
+        read_prefs = read_prefs or rc.read_read_prefs(config)
+        again = advert_rules.location_again(row, read_prefs["london_office_days_max"])
+        if again is not None:
+            gates["location"] = again["gate"]
+            new.update(gate_location=rc.gate_column(again["gate"]),
+                       gate_location_note=again["note"],
+                       location_stated=again["stated"])
+        elif row.get("location_stated") == 0:
+            gates["location"] = rc.NOT_STATED
+        gates["rate"] = score_item.rate_gate(pay)
+        if pay["gate"] is None and row.get("rate_stated") == 0 and row.get("gate_rate_note"):
+            # Still not stated: the reason the full read wrote stands.
+            rate_note = row["gate_rate_note"]
+        else:
+            rate_note = advert_rules.rate_note(pay, advert_rules.pay_words(row))
+        new.update(gate_rate=rc.gate_column(gates["rate"]),
+                   gate_rate_note=rate_note,
+                   rate_stated=0 if pay["gate"] is None else 1,
+                   rate_value=pay["figure"], rate_basis=pay["basis"],
+                   rate_band=pay["band"])
     cv = row.get("cv_match")
     real = score_item.is_real(gates["sector"], cv, thresholds["floor"])
     tier_info = score_item.derive_tier(gates, cv, real, thresholds["floor"])
     new["tier"] = tier_info["tier"]
     new["failed_gates"] = json.dumps(tier_info["failed_gates"])
     new["filter_reason"] = tier_info["filter_reason"]
-    new["question_text"] = (rc.question_kept(row.get("question_text"), gates)
+    new["question_text"] = ((rc.question_kept(row.get("question_text"), gates) or None)
                             if tier_info["tier"] == "question" else None)
     return new, pay
 
@@ -174,8 +213,10 @@ def regate(conn, config: dict, floors: dict, write: bool = False,
     verdict and so cannot be Top or One question away. A dry run counts all
     of it and writes nothing."""
     thresholds = thresholds or rc.read_score_thresholds(config)
-    # The exchange rates and the Upwork fee, read once for the whole pass.
+    # The exchange rates and the Upwork fee, read once for the whole pass, and
+    # the most office days in London.
     money = money if money is not None else rc.read_money_prefs(config)
+    read_prefs = rc.read_read_prefs(config)
     if write:
         # The write lock before the rows are chosen. Between choosing a row
         # and writing it a role could be applied for, and an applied role
@@ -193,28 +234,41 @@ def regate(conn, config: dict, floors: dict, write: bool = False,
     unclear, unclear_sample = 0, []
     rate_before: dict[str, int] = {}
     rate_after: dict[str, int] = {}
+    location_before: dict[str, int] = {}
+    location_after: dict[str, int] = {}
     tiers_before: dict[str, int] = {}
     tiers_after: dict[str, int] = {}
     not_judged = 0
+    not_read = 0
     questions_replaced = 0
     sample = []
     updates = []
     for row in rows:
         row = dict(row)
         had = _flag(row.get("gate_rate"))
-        new, pay = judge_row(row, floors, config, thresholds, cv_gate_again, money)
+        read = rc.advert_read(row)
+        new, pay = judge_row(row, floors, config, thresholds, cv_gate_again, money,
+                             read_prefs)
         before = (rc.NOT_JUDGED if had is None else rc.PASSES if had else rc.FAILS)
         after = rc.gate_state({**row, **new}, "rate")
         rate_before[before] = rate_before.get(before, 0) + 1
         rate_after[after] = rate_after.get(after, 0) + 1
+        loc_had = _flag(row.get("gate_location"))
+        loc_before = (rc.NOT_JUDGED if loc_had is None else rc.PASSES if loc_had else rc.FAILS)
+        loc_after = rc.gate_state({**row, **new}, "location")
+        location_before[loc_before] = location_before.get(loc_before, 0) + 1
+        location_after[loc_after] = location_after.get(loc_after, 0) + 1
         tiers_before[row["tier"]] = tiers_before.get(row["tier"], 0) + 1
         tiers_after[new["tier"]] = tiers_after.get(new["tier"], 0) + 1
-        if any(row.get(f"gate_{g}") is None for g in ("sector", "cv", "location")):
+        if not read:
+            not_read += 1
+        if (any(row.get(f"gate_{g}") is None for g in ("sector", "cv"))
+                or loc_after == rc.NOT_JUDGED):
             not_judged += 1
         if (new["tier"] == "question" and row.get("question_text")
                 and new["question_text"] != row.get("question_text")):
             questions_replaced += 1
-        if pay["gate"] is None and pay_hint(row):
+        if read and pay["gate"] is None and pay_hint(row):
             unclear += 1
             if len(unclear_sample) < 50:
                 unclear_sample.append({"id": row["id"], "title": row.get("title"),
@@ -228,11 +282,12 @@ def regate(conn, config: dict, floors: dict, write: bool = False,
         if (row.get("cv_match") is not None and new.get("gate_cv") is not None
                 and bool(new["gate_cv"]) != (row["cv_match"] >= thresholds["pass"])):
             cv_gate_stale += 1
-        if pay["gate"] is not None:
+        now_gate = _flag(new.get("gate_rate"))
+        if now_gate is not None:
             judged += 1
-            if had is True and not pay["gate"]:
+            if had is True and not now_gate:
                 gate_flips["pass to fail"] += 1
-            elif had is False and pay["gate"]:
+            elif had is False and now_gate:
                 gate_flips["fail to pass"] += 1
         if new["tier"] != row["tier"]:
             key = f"{row['tier']} to {new['tier']}"
@@ -275,8 +330,11 @@ def regate(conn, config: dict, floors: dict, write: bool = False,
             "gate_flips": gate_flips, "cv_gate_stale": cv_gate_stale,
             "rate_before": dict(sorted(rate_before.items())),
             "rate_after": dict(sorted(rate_after.items())),
+            "location_before": dict(sorted(location_before.items())),
+            "location_after": dict(sorted(location_after.items())),
             "tiers_before": dict(sorted(tiers_before.items())),
             "tiers_after": dict(sorted(tiers_after.items())),
+            "not_read": not_read,
             "gate_not_judged": not_judged,
             "questions_replaced": questions_replaced,
             "rate_unclear": unclear, "rate_unclear_sample": unclear_sample,
