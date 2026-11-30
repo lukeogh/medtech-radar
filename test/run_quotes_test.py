@@ -1226,7 +1226,9 @@ def no_rescore_checks() -> None:
         judged, _pay = regate_rates.judge_row(
             {**pay800, "tier": "top", "gate_sector": 1, "gate_cv": 1,
              "gate_location": 1, "cv_match": 80, "score_basis": "spec"}, FLOORS, CFG)
-        steady = env.role(title="Director F", company="Phi Diagnostics", description=None,
+        advert_f = "Director F. Day rate £800 per day."
+        steady = env.role(title="Director F", company="Phi Diagnostics", description=advert_f,
+                          description_hash=radar_common.description_version(advert_f),
                           **pay800, **{k: judged[k] for k in (
                               "gate_rate", "gate_rate_note", "rate_stated",
                               "rate_value", "rate_basis", "rate_band")},
