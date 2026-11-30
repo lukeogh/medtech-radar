@@ -162,6 +162,26 @@ pay, rate_quote is an empty string. Do not add words to it, shorten inside it or
 convert it into another period. A bonus or an on target earnings figure is not
 the pay unless the advert gives no other.
 
+### The working pattern
+
+work_pattern_quote is the shortest stretch of the description, copied character
+for character, that says where the work is done and how often the person must
+be in an office or on site, such as hybrid with three days a week in the London
+office, or fully remote. Do not add words to it, shorten inside it or correct
+it. If the description says nothing about where or how often the work is done,
+work_pattern_quote is an empty string.
+
+office_days is the most days a week the advert asks the person to spend in an
+office or on site, a whole number from 0 to 5. Fully remote is 0, and full-time
+on site or office based is 5. At least three days a week is 3, and two to three
+days a week is 3. A hybrid pattern is never 5. Where the advert gives no number
+of office days, office_days is null. Days spent travelling to customers or
+suppliers are not office days.
+
+Code reads both and judges Location for an office in London against
+london_office_days_max in the preferences file. A hybrid pattern is never
+full-time on site, and no note calls one so.
+
 ### The reasons
 
 The reasons are as above, and each quote is copied from the description, never
@@ -169,7 +189,8 @@ from the card fields beside it.
 
 ### The shape for a full description
 
-Return the same JSON as above, with asks and rate_quote added at the end of it.
+Return the same JSON as above, with asks, rate_quote, work_pattern_quote and
+office_days added at the end of it.
 
  "asks": [{"ask": "", "status": "met", "cv_lines": [12, 13], "sentence": "", "why": ""}],
- "rate_quote": ""
+ "rate_quote": "", "work_pattern_quote": "", "office_days": null

@@ -284,38 +284,42 @@ def write_checks() -> None:
 # ------------------------------------------------------------- the re-sorts
 
 def resort_checks() -> None:
+    # The roles a re-sort moves on a floor are roles read in full: since 30 Nov
+    # a card score holds no Rate verdict for a floor to move.
+    def rput(conn, **cols):
+        return put(conn, **{"score_basis": rc.SCORE_BASIS_SPEC, **cols})
     with Profile() as p:
         p.prefs.write_bytes(p.prefs.read_bytes().replace(b"day_rate_floor_gbp: 750", b"day_rate_floor_gbp: 700")
                             .replace(b"salary_floor_gbp: 100000", b"salary_floor_gbp: 85000"))
         conn = rc.get_db(p.db)
         # Day rates of 720 pass the 700 floor, and salaries of 95,000 the 85,000 one.
         fl = {"pay_currency": "GBP", "pay_period": "day"}
-        day = [put(conn, **fl, pay_min=700, pay_max=720, rate_stated=1) for _ in range(3)]
-        day_edge = put(conn, **fl, pay_min=750, pay_max=750, rate_stated=1)
-        day_high = put(conn, **fl, pay_min=800, pay_max=900, rate_stated=1)
-        sal = [put(conn, pay_currency="GBP", pay_period="year", pay_min=90000, pay_max=95000,
+        day = [rput(conn, **fl, pay_min=700, pay_max=720, rate_stated=1) for _ in range(3)]
+        day_edge = rput(conn, **fl, pay_min=750, pay_max=750, rate_stated=1)
+        day_high = rput(conn, **fl, pay_min=800, pay_max=900, rate_stated=1)
+        sal = [rput(conn, pay_currency="GBP", pay_period="year", pay_min=90000, pay_max=95000,
                    rate_stated=1) for _ in range(2)]
-        cv74 = [put(conn, cv_match=74) for _ in range(4)]
-        cv75 = put(conn, cv_match=75, gate_cv_note="The CV covers the asks.")
+        cv74 = [rput(conn, cv_match=74) for _ in range(4)]
+        cv75 = rput(conn, cv_match=75, gate_cv_note="The CV covers the asks.")
         # A CV gate that flips while its tier stands: the Sector gate fails it
         # to Reading whatever the CV gate says.
-        cv74_reading = put(conn, cv_match=74, gate_sector=0, tier="reading",
+        cv74_reading = rput(conn, cv_match=74, gate_sector=0, tier="reading",
                            failed_gates='["sector"]', gate_cv_note="Passes the CV gate.")
-        cv45 = [put(conn, cv_match=45, gate_cv=0, tier="reading", failed_gates='["cv"]')
+        cv45 = [rput(conn, cv_match=45, gate_cv=0, tier="reading", failed_gates='["cv"]')
                 for _ in range(2)]
         # The scorer said a rate was stated and Radar holds no figure for it.
         # Rate is code's now, so both read not stated: the pass stays Top, and
         # the fail, One question away on the scorer's word, moves up to Top.
-        prose_rate = put(conn, rate_stated=1, gate_rate=1)            # no figure stored
-        prose_fail = put(conn, rate_stated=1, gate_rate=0, tier="question",
+        prose_rate = rput(conn, rate_stated=1, gate_rate=1)            # no figure stored
+        prose_fail = rput(conn, rate_stated=1, gate_rate=0, tier="question",
                          failed_gates='["rate"]', question_text="Would they move on the rate")
-        ungated = put(conn, tier=None, cv_match=None, combined=55)
-        applied = put(conn, **fl, pay_min=700, pay_max=720, rate_stated=1, cv_match=74,
+        ungated = rput(conn, tier=None, cv_match=None, combined=55)
+        applied = rput(conn, **fl, pay_min=700, pay_max=720, rate_stated=1, cv_match=74,
                       applied_at="2026-11-10T09:00:00Z")
-        repost = put(conn, **fl, pay_min=700, pay_max=720, rate_stated=1,
+        repost = rput(conn, **fl, pay_min=700, pay_max=720, rate_stated=1,
                      role_key=conn.execute("SELECT role_key FROM opportunities WHERE id = ?",
                                            (applied,)).fetchone()[0])
-        closed = put(conn, **fl, pay_min=700, pay_max=720, rate_stated=1,
+        closed = rput(conn, **fl, pay_min=700, pay_max=720, rate_stated=1,
                      closed_at="2026-11-12T00:00:00Z")
         conn.close()
         raw = p.prefs.read_bytes()
@@ -1371,13 +1375,15 @@ def inbox_lag_checks() -> None:
         finally:
             score_item.extract_opportunities = real
         conn = rc.get_db(p.db)
-        row = conn.execute("SELECT tier, gate_rate, gate_rate_note FROM opportunities").fetchone()
+        row = conn.execute("SELECT tier, gate_rate, rate_band FROM opportunities").fetchone()
         conn.close()
-        check(code == 0 and row is not None and tuple(row[:2]) == ("question", 0)
-              and "£750 floor" in row[2],
+        # A card score judges no Rate since 30 Nov, so the floor shows in the
+        # band the inbox stores beside the card's pay: close under £750, where
+        # under the old £700 it was above.
+        check(code == 0 and row is not None and tuple(row) == ("question", None, "close"),
               "a floor saved while an inbox run reads its email reaches that run's roles: "
-              "the floors are read again under the run's write lock, so £720 a day fails the "
-              "new £750 floor (read at the start only, it passed the old £700)")
+              "the floors are read again under the run's write lock, so £720 a day sits "
+              "close under the new £750 floor (read at the start only, it was above the old £700)")
 
 
 

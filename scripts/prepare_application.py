@@ -79,6 +79,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import radar_common as rc  # noqa: E402
+import advert_rules  # noqa: E402
 import applications  # noqa: E402
 import check_jobs  # noqa: E402
 import cv_doc  # noqa: E402
@@ -95,17 +96,22 @@ ERROR_COOLDOWN_SECONDS = 20      # a call that raised is not repeated at once
 PAGE_FAILURE_COOLDOWN_SECONDS = 300  # a page that could not be read is not asked for again
 WRITE_WAIT_SECONDS = 90          # a write waits this long for another process's lock
 PARK_SECONDS = 1800              # work paid for, held when it could not be stored
-RATE_QUOTE_MAX = 200             # a pay quote is short or it is not a quote
 
 # The columns a score writes, the same ones a re-score writes beside the
 # score itself, so a row scored against its full description reads exactly as
 # a row scored against its card does.
 GATE_COLS = ("gate_sector", "gate_sector_note", "gate_cv", "gate_cv_note",
-             "gate_location", "gate_location_note", "gate_rate",
+             "gate_location", "gate_location_note", "location_stated", "gate_rate",
              "gate_rate_note", "tier", "failed_gates", "question_text",
              "filter_reason", "rate_stated", "rate_value", "rate_basis",
              "ir35", "location_class", "engagement_type", "engagement_note",
              "rate_band")
+# The pay columns a full read writes when the advert's pay line states a
+# figure (score_item, pay_from_description), so the re-sort and every page
+# judge the figure the advert gives. A role added by hand keeps the rate Luke
+# entered.
+PAY_COLS = ("pay_currency", "pay_period", "pay_min", "pay_max", "pay_source",
+            "day_rate", "salary_rate")
 RECORD_COLS = ("score_basis", "prompt_version", "score_model", "scored_at",
                "description_hash")
 
@@ -296,110 +302,12 @@ def score_cooling_text(row: dict, description: str, config: dict,
 
 # ----------------------------------------------------------------- the pay
 
-# The advert's own words for pay that is not a figure. Each is pay only beside
-# a pay noun, or in a phrase that is pay in itself, because the bare words turn
-# up all over an advert: "a highly competitive market", "non-negotiable",
-# "start date negotiable", "a scale depending on experience".
-_PAY_NOUN = (r"(?:salary|salaries|rates?|pay|package|packages|compensation"
-             r"|remuneration|fees?)")
-PAY_WORDS = re.compile(
-    r"(?<![\w-])(?:"
-    r"competitive\s+(?:salary|rates?|day\s+rates?|pay|package|compensation"
-    r"|remuneration)"
-    r"|" + _PAY_NOUN + r"\s*(?:is|are|:|-|–)?\s*competitive"
-    r"|" + _PAY_NOUN + r"\b[^.\n]{0,30}?\bnegotiable"
-    r"|negotiable\s+(?:salary|rates?|day\s+rates?|pay|package)"
-    r"|market\s+rate"
-    r"|" + _PAY_NOUN + r"\b[^.\n]{0,40}?\b(?:depending|dependent)\s+on\s+experience"
-    r")(?![\w-])", re.IGNORECASE)
-
-# What a day, an hour and a year of pay can plausibly be. The page checker's
-# reader takes the first sterling figure with a period near it, so a turnover of
-# "£50m per year" reads as fifty pounds a year, and is not offered as pay.
-_PLAUSIBLE = {"day": (100, 5_000), "hour": (8, 500), "year": (10_000, 1_000_000)}
-
-
-def _flat(text: str) -> str:
-    return rc.flat_text(text)
-
-
-def _plausible(pay: dict) -> bool:
-    low, high = _PLAUSIBLE.get(pay.get("period"), (0, float("inf")))
-    return low <= pay["max"] <= high
-
-
-def _figure_candidate(flat: str, depth: int = 0) -> str | None:
-    """The first sterling figure with a period that pay could be, past any that
-    cannot be. Recursion, five deep at most, because this module holds no loop."""
-    pay = check_jobs.stated_pay(flat)
-    if not pay:
-        return None
-    text = pay["text"]
-    if 0 < len(text) <= RATE_QUOTE_MAX and _plausible(pay):
-        return text
-    at = flat.find(text) if text else -1
-    if at < 0 or depth >= 5:
-        return None
-    return _figure_candidate(flat[at + len(text):], depth + 1)
-
-
-def _pay_candidate(flat: str) -> str | None:
-    """Wording in a description that may be pay, by pattern, short and word for word.
-
-    A sterling figure with its period beside it, through the page checker's own
-    reader, if it is a figure a day, an hour or a year can be, else one of the
-    advert's own pay words beside a pay noun. It cannot tell a salary from a
-    bonus or a budget, which is why it only ever speaks beside the scorer.
-    """
-    figure = _figure_candidate(flat)
-    if figure:
-        return figure
-    words = PAY_WORDS.search(flat)
-    return words.group(0) if words else None
-
-
-def rate_line(description: str, model_quote: str | None) -> dict:
-    """What the description says about pay, short and word for word (J21).
-
-    Returns {"quote": text or None, "from": where}. The model is asked for the
-    shortest stretch of the advert that states pay, and nothing it writes is
-    shown unless that stretch is found in the description, which makes the
-    quote the advert's own words: what is returned is the description's
-    characters, found without regard to case and with runs of white space
-    folded, from model. The finding is radar_common.find_verbatim, the one
-    rule the quote of every reason a score gives is held to as well
-    (score_item.normalise_reasons), which for a reason also asks that the
-    quote begin and end on the edges of words; the pay line does not ask it,
-    and is found as it was before the reasons. A quote that is not in the
-    description, or is not short, is not shown, and the pattern reader takes a
-    turn over the description instead, from pattern, which is word for word by
-    construction.
-    Where that finds nothing either, the model said there was pay and the
-    advert cannot be made to show it, from unverified.
-
-    A reply that names none is not taken on its word alone, because "the
-    description names no pay" is the claim most worth being right about. The
-    pattern reader looks too. If it finds wording that may be pay the page
-    shows it as a disagreement, from disagrees, and says it may not be pay.
-    Only when both find nothing is the answer none. The floors the pay is
-    judged against are not here, they are read from the preferences file where
-    the gate is made.
-    """
-    quote = _flat(model_quote)
-    flat = _flat(description)
-    if not quote:
-        candidate = _pay_candidate(flat)
-        if candidate:
-            return {"quote": candidate, "from": "disagrees"}
-        return {"quote": None, "from": "none"}
-    if len(quote) <= RATE_QUOTE_MAX:
-        found = rc.find_verbatim(quote, flat)
-        if found:
-            return {"quote": found, "from": "model"}
-    candidate = _pay_candidate(flat)
-    if candidate:
-        return {"quote": candidate, "from": "pattern"}
-    return {"quote": None, "from": "unverified"}
+# The pay line lives in advert_rules now (read the advert first, 30 Nov), so
+# the scorer reads the figure off the very line this page shows. The names
+# stay here for everything that knew them by this module.
+RATE_QUOTE_MAX = advert_rules.RATE_QUOTE_MAX
+PAY_WORDS = advert_rules.PAY_WORDS
+rate_line = advert_rules.rate_line
 
 
 # ------------------------------------------------------------ the notices
@@ -713,6 +621,11 @@ def _store_score(conn, row: dict, payload: dict, config: dict, key: tuple,
     rc.archive_score(conn, row["id"], "prepare")
     # The reasons go with the score, their quotes held to the description it
     # was made on, so the card score's reasons never stay beside it.
+    # The figure the advert's pay line states goes on file with the score
+    # it was judged in, never on a role added by hand.
+    pay = scored.get("pay_from_description")
+    pay_cols = (PAY_COLS if isinstance(pay, dict)
+                and not hand_roles.is_hand(current) else ())
     params = ((scored["cv_match"], scored["one_line_why"],
                json.dumps(scored["red_flags"]), scored["suggested_action"],
                scored["act_by"], scored["thread_type"],
@@ -720,12 +633,13 @@ def _store_score(conn, row: dict, payload: dict, config: dict, key: tuple,
                json.dumps(working, ensure_ascii=False),
                scored.get("score_reasons"))
               + tuple(scored.get(c) for c in GATE_COLS + RECORD_COLS)
+              + tuple(pay.get(c) for c in pay_cols)
               + (row["id"],))
     cur = conn.execute(
         "UPDATE opportunities SET cv_match = ?, one_line_why = ?,"
         " red_flags = ?, suggested_action = ?, act_by = ?, thread_type = ?,"
         " notes = NULL, cv_version = ?, score_working = ?, score_reasons = ?, "
-        + ", ".join(f"{c} = ?" for c in GATE_COLS + RECORD_COLS)
+        + ", ".join(f"{c} = ?" for c in GATE_COLS + RECORD_COLS + pay_cols)
         + " WHERE id = ? AND " + rc.NOT_APPLIED_SQL, params)
     if not cur.rowcount:
         # Nothing was written, so the history row kept above goes with it.
@@ -803,6 +717,7 @@ def _score(conn, row: dict, description: str, config: dict, out: dict,
                 "label": tailored_cv.copy_source(tailored["hash"])})
         floors = rc.read_rate_floors(config)
         thresholds = rc.read_score_thresholds(config)
+        read_prefs = rc.read_read_prefs(config)
     except (Exception, SystemExit) as err:  # noqa: BLE001  no CV, no floor line
         text = f"{words['setup']} {str(err)[:300]}"
         GUARD.remember_failure(key, ERROR_COOLDOWN_SECONDS, text)
@@ -819,7 +734,8 @@ def _score(conn, row: dict, description: str, config: dict, out: dict,
         # beside the advert, not in it, so the scorer is shown what it always was.
         scored, usage, note = score_item.score_opportunity(
             opp, blocks, config, mock_fn=score_fn, floors=floors,
-            thresholds=thresholds, basis=SPEC, fee=hand_roles.fee_for(row))
+            thresholds=thresholds, basis=SPEC, fee=hand_roles.fee_for(row),
+            hand=hand_roles.is_hand(row), read_prefs=read_prefs)
     except Exception as err:  # noqa: BLE001  no key, no network, an API error
         text = words["raised"].format(name=type(err).__name__)
         GUARD.remember_failure(key, ERROR_COOLDOWN_SECONDS, text)
@@ -864,8 +780,12 @@ def _score(conn, row: dict, description: str, config: dict, out: dict,
 # ------------------------------------------------------------ the click
 
 def prepare(item_id: int, db_path: Path | None = None,
-            config: dict | None = None) -> dict:
+            config: dict | None = None, again: bool = False) -> dict:
     """Everything one click on Prepare application does. See the module note.
+
+    again scores a description that has been scored already, once more, for
+    scripts/read_first.py --read, which judges Location and Rate again under
+    the rules of 30 Nov on a role read before them. The button never asks it.
 
     Returns {"ok": True, "outcome": ..., "fetched": bool, "called": bool (a
     model call was made and answered), "scored": bool (and stored),
@@ -890,14 +810,15 @@ def prepare(item_id: int, db_path: Path | None = None,
     try:
         conn = rc.get_db(db_path)
         try:
-            return _prepare_locked(conn, item_id, out, config)
+            return _prepare_locked(conn, item_id, out, config, again)
         finally:
             conn.close()
     finally:
         lock.release()
 
 
-def _prepare_locked(conn, item_id: int, out: dict, config: dict | None) -> dict:
+def _prepare_locked(conn, item_id: int, out: dict, config: dict | None,
+                    again: bool = False) -> dict:
     raw = conn.execute("SELECT * FROM opportunities WHERE id = ?",
                        (item_id,)).fetchone()
     if raw is None:
@@ -920,7 +841,7 @@ def _prepare_locked(conn, item_id: int, out: dict, config: dict | None) -> dict:
             return out
         row = dict(conn.execute("SELECT * FROM opportunities WHERE id = ?",
                                 (item_id,)).fetchone())
-    if not needs_score(row):
+    if not needs_score(row) and not again:
         out["outcome"] = "reused"
         return out
     _score(conn, row, description, config, out)

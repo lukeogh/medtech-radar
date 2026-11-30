@@ -257,6 +257,44 @@ def _mock_asks_judged(description: str) -> list[dict]:
     return asks
 
 
+_PATTERN_SENTENCE = re.compile(
+    r"[^.\n]*\b(?:hybrid|remote|on.?site|in (?:the|our) \w* ?office"
+    r"|days? (?:a|per) week)\b[^.\n]*\.?", re.IGNORECASE)
+_PATTERN_DAYS = re.compile(
+    r"\b([1-5]|one|two|three|four|five)\b(?:\s*(?:-|–|to|or)\s*"
+    r"([1-5]|one|two|three|four|five))?\s+days?\b", re.IGNORECASE)
+_DAY_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5}
+
+
+def _mock_work_pattern(description: str) -> tuple[str, int | None]:
+    """The working pattern a full description's reply gives: the first
+    sentence that names one, as written, and the most days in it. Markers in
+    the description give the odd replies: RADAR-NOPATTERN gives none,
+    RADAR-BADPATTERN a quote that is not in the advert, and RADAR-FULLTIME the
+    right quote with five office days, as a model might misread a hybrid
+    pattern."""
+    text = description or ""
+    if "RADAR-NOPATTERN" in text:
+        return "", None
+    if "RADAR-BADPATTERN" in text:
+        return "Five days a week in the Leeds office.", 5
+    found = _PATTERN_SENTENCE.search(text)
+    if not found:
+        return "", None
+    quote = found.group(0).strip()
+    days = None
+    counted = _PATTERN_DAYS.search(quote)
+    if counted:
+        days = max(_DAY_WORDS.get(g.lower(), 0) if not g.isdigit() else int(g)
+                   for g in counted.groups() if g)
+    elif re.search(r"\bremote\b", quote, re.IGNORECASE) and not re.search(
+            r"\bhybrid\b", quote, re.IGNORECASE):
+        days = 0
+    if "RADAR-FULLTIME" in text:
+        days = 5
+    return quote, days
+
+
 def _mock_rate_quote(description: str) -> str:
     """The first stretch of the description that states pay, as written."""
     text = description or ""
@@ -441,6 +479,7 @@ def mock_scorer(user_content: str) -> str:
         if "RADAR-NOASKS" not in description:     # else a reply that forgot its asks
             reply["asks"] = _mock_asks(description)
         reply["rate_quote"] = _mock_rate_quote(description)
+        reply["work_pattern_quote"], reply["office_days"] = _mock_work_pattern(description)
         if "RADAR-LOW" in description:
             reply["cv_match"] = 25     # a full description that sinks the role
         if "RADAR-NOISE" in description:
@@ -551,9 +590,35 @@ RATE_PROMPT_EDITS = [
 
 
 def prompt_before_rate(text: str) -> str:
-    """scorer.md with the rate change taken out, the file at 1b1ffb78."""
+    """scorer.md with the rate change taken out, the file at 1b1ffb78. The
+    read-first change since is taken out first (prompt_before_read)."""
+    text = prompt_before_read(text)
     for now, before in RATE_PROMPT_EDITS:
         if text.count(now) != 1:
             raise ValueError("the scorer prompt is not the one the rate change left")
+        text = text.replace(now, before)
+    return text
+
+
+# Read the advert first (claude/read-advert-first, 30 Nov) as edits to
+# prompts/scorer.md, each (the text now, the text before), all of them below
+# the full description marker, so the card part is the rate change's byte for
+# byte. prompt_before_read undoes them and gives the file as the rate change
+# left it, 3c8e6c63.
+READ_PROMPT_EDITS = [
+    ("### The working pattern\n\nwork_pattern_quote is the shortest stretch of the description, copied character\nfor character, that says where the work is done and how often the person must\nbe in an office or on site, such as hybrid with three days a week in the London\noffice, or fully remote. Do not add words to it, shorten inside it or correct\nit. If the description says nothing about where or how often the work is done,\nwork_pattern_quote is an empty string.\n\noffice_days is the most days a week the advert asks the person to spend in an\noffice or on site, a whole number from 0 to 5. Fully remote is 0, and full-time\non site or office based is 5. At least three days a week is 3, and two to three\ndays a week is 3. A hybrid pattern is never 5. Where the advert gives no number\nof office days, office_days is null. Days spent travelling to customers or\nsuppliers are not office days.\n\nCode reads both and judges Location for an office in London against\nlondon_office_days_max in the preferences file. A hybrid pattern is never\nfull-time on site, and no note calls one so.\n\n### The reasons\n",
+     "### The reasons\n"),
+    ("Return the same JSON as above, with asks, rate_quote, work_pattern_quote and\noffice_days added at the end of it.\n",
+     "Return the same JSON as above, with asks and rate_quote added at the end of it.\n"),
+    (' "rate_quote": "", "work_pattern_quote": "", "office_days": null',
+     ' "rate_quote": ""'),
+]
+
+
+def prompt_before_read(text: str) -> str:
+    """scorer.md with the read-first change taken out, the file at 3c8e6c63."""
+    for now, before in READ_PROMPT_EDITS:
+        if text.count(now) != 1:
+            raise ValueError("the scorer prompt is not the one the read-first change left")
         text = text.replace(now, before)
     return text

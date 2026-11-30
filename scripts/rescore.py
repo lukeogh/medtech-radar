@@ -129,11 +129,18 @@ def _rescore_rows(conn, config, usage_total, rows,
             told("failed", row["id"])
             continue
         gate_cols = ("gate_sector", "gate_sector_note", "gate_cv", "gate_cv_note",
-                     "gate_location", "gate_location_note", "gate_rate",
-                     "gate_rate_note", "tier", "failed_gates", "question_text",
+                     "gate_location", "gate_location_note", "location_stated",
+                     "gate_rate", "gate_rate_note", "tier", "failed_gates", "question_text",
                      "filter_reason", "rate_stated", "rate_value", "rate_basis",
                      "ir35", "location_class", "engagement_type", "engagement_note",
                      "rate_band")
+        # A role's first score that passes Sector and CV match waits for its
+        # advert to be read, as a new role's does in the inbox. A re-score of
+        # a role scored before is not queued: roles already stored are read
+        # only through scripts/read_first.py.
+        import auto_read
+        queued = (auto_read.queued_state(scored, row["source_url"])
+                  if row["tier"] is None else None)
         # How the new score was made, stored beside it.
         record_cols = ("score_basis", "prompt_version", "score_model", "scored_at")
         outcome = None
@@ -170,6 +177,10 @@ def _rescore_rows(conn, config, usage_total, rows,
                      scored.get("score_reasons"))
                     + tuple(scored.get(c) for c in gate_cols + record_cols)
                     + (row["id"],))
+                if queued:
+                    conn.execute("UPDATE opportunities SET auto_read = ?"
+                                 " WHERE id = ? AND auto_read IS NULL AND "
+                                 + radar_common.NOT_APPLIED_SQL, (queued, row["id"]))
                 radar_common.record_score(conn, row["id"], "rescore")
                 # Commit per row. Python's sqlite3 opens an implicit write
                 # transaction at the first UPDATE, and holding it across the

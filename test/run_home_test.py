@@ -146,7 +146,10 @@ class Seed:
                "tier": tier, "cv_match": cv, "role_key": rc.role_key(title, company),
                "scored_at": ago(first), "gate_sector": 1, "gate_cv": 1, "gate_location": 1,
                "gate_rate": 1, "one_line_why": f"{title} at {company}.",
-               "read_at": ago(first) if read else None}
+               "read_at": ago(first) if read else None,
+               # Judged on the advert read in full: since 30 Nov a card score
+               # is never a Top prospect.
+               "score_basis": "spec"}
         row.update(cols)
         row.setdefault("rate_band", "above" if row.get("salary_rate") else "unstated")
         self.conn.execute(f"INSERT INTO opportunities ({', '.join(row)}) VALUES"

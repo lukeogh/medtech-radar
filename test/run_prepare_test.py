@@ -3395,16 +3395,26 @@ def static_checks() -> None:
                       and f.lineno <= node.lineno <= f.end_lineno]
                 callers.append((path.name, fn[-1] if fn else "<module>"))
     # Two presses make the call: Score the full description (/prepare) and Add
-    # and score on Jobs (/jobs/add), each through its route's own function.
-    check(sorted(callers) == [("serve_dashboard.py", "add_hand_role"),
+    # and score on Jobs (/jobs/add), each through its route's own function. Read
+    # the advert first (30 Nov) adds the automatic read, which takes the very
+    # same function as the button (auto_read.run, prepare_application.prepare
+    # by name), and scripts/read_first.py --read, which hands it to that run.
+    check(sorted(callers) == [("read_first.py", "step"),
+                              ("serve_dashboard.py", "add_hand_role"),
                               ("serve_dashboard.py", "run_prepare")],
-          f"nothing calls the click but the two routes' own functions ({callers})")
+          f"nothing calls the click but the two routes' own functions and the "
+          f"existing roles' read ({callers})")
+    reader = (REPO_ROOT / "scripts" / "auto_read.py").read_text(encoding="utf-8")
+    check("prepare = prepare or prepare_application.prepare" in reader,
+          "the automatic read goes through the button's own code path")
     imports = sorted(p.name for p in scripts
                      if p.name != "prepare_application.py"
                      and re.search(r"^\s*(import|from)\s+prepare_application\b",
                                    p.read_text(encoding="utf-8"), re.MULTILINE))
-    check(imports == ["jobs_page.py", "prepare_page.py", "serve_dashboard.py"],
-          f"and only the dashboard imports the module ({imports})")
+    check(imports == ["auto_read.py", "jobs_page.py", "prepare_page.py", "read_first.py",
+                      "serve_dashboard.py"],
+          f"and only the dashboard, the automatic read and read_first.py import the "
+          f"module ({imports})")
     scheduled = [p.name for p in sorted((REPO_ROOT / "workflows").glob("*.json"))
                  if re.search(r"prepare_application|/prepare\b", p.read_text(encoding="utf-8"))]
     check(not scheduled, f"no n8n workflow runs it or posts to it ({scheduled})")

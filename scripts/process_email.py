@@ -36,6 +36,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import auto_read
 import enrich_company
 import radar_common
 import score_item
@@ -301,6 +302,9 @@ def insert_opportunity(conn, h: str, now: str, source: str, opp: dict,
         [str(value or "") for value in (stored_title, stored_company,
                                         stored_location,
                                         opp.get("salary_rate", ""))])
+    # A card that passes Sector and CV match has its advert read by itself
+    # once this email is stored (auto_read), so it waits from the start.
+    queued = auto_read.queued_state(scored, scored["source_url"] or opp.get("source_url", ""))
     cur = conn.execute(
         "INSERT OR IGNORE INTO opportunities"
         " (url_hash, first_seen, last_seen, source, company, title, location, salary_rate,"
@@ -310,8 +314,9 @@ def insert_opportunity(conn, h: str, now: str, source: str, opp: dict,
         "  cv_version, buying_window, company_id, region, role_key,"
         "  gate_sector, gate_sector_note, gate_cv, gate_cv_note, gate_location, gate_location_note, gate_rate, gate_rate_note, tier, failed_gates, question_text, filter_reason, rate_stated, rate_value, rate_basis, ir35, location_class,"
         "  engagement_type, engagement_note,"
-        "  score_basis, prompt_version, score_model, scored_at, score_reasons)"
-        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "  score_basis, prompt_version, score_model, scored_at, score_reasons,"
+        "  location_stated, auto_read)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (h, now, now, source,
          stored_company,
          stored_title,
@@ -333,7 +338,8 @@ def insert_opportunity(conn, h: str, now: str, source: str, opp: dict,
          scored.get("score_model"), scored.get("scored_at"),
          # The reasons the score gave, with their quotes held to this card
          # and to the words this row stores of it.
-         reasons))
+         reasons,
+         scored.get("location_stated"), queued))
     if not cur.rowcount:
         return None
     # The advert and its score matter more than the history row, and one
@@ -411,6 +417,9 @@ def main(argv=None) -> int:
     radar_common.begin_write(conn)
     floors = radar_common.read_rate_floors(config)
     thresholds = radar_common.read_score_thresholds(config)
+    # The two read-first lines, read here so that a missing one is said in this
+    # run's record as the CV thresholds are. The automatic read below uses them.
+    radar_common.read_read_prefs(config)
     if extract_note:
         conn.execute(
             "INSERT INTO email_attempts (email_hash, attempts, last_attempt,"
@@ -594,6 +603,8 @@ def main(argv=None) -> int:
         # The warning goes to stderr, which the workflow does not keep. The
         # run record is where a missing or unreadable line gets noticed.
         note_parts.append("CV threshold line missing or unreadable")
+    if radar_common.read_fell_back():
+        note_parts.append("read-first line missing or unreadable, 3 and 50 used")
     # Enrichment is its own line in the runs table. Folding its tokens into
     # the inbox row would hide a cost that behaves differently, one pass per
     # company ever rather than one per advert.
@@ -614,6 +625,16 @@ def main(argv=None) -> int:
                          model=config.get("claude_model_score"),
                          usage=usage_total, note=", ".join(note_parts))
     conn.close()
+
+    # Read the advert first (30 Nov). With this email stored and its write
+    # lock let go, the roles waiting for their advert to be read are read,
+    # this email's and any an earlier run left, within the day's cap. A read
+    # that goes wrong never costs the email: it is stored and labelled already.
+    try:
+        auto_read.run(Path(args.db).resolve() if args.db else None, config)
+    except Exception as err:  # noqa: BLE001  see above
+        print(f"auto_read: the run stopped, {type(err).__name__}: {err}",
+              file=sys.stderr)
 
     out = {"processed": len(opps), "new": new_count,
            "duplicates": dup_count, "revived": revived_count, "items": items}

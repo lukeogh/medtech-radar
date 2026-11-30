@@ -54,6 +54,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import advert_rules  # noqa: E402
 import applications  # noqa: E402
 import build_dashboard as bd  # noqa: E402
 import cv_doc  # noqa: E402
@@ -201,6 +202,12 @@ def model(conn, item_id: int, config: dict, notices=None) -> dict | None:
     company_known = bool(row.get("company_id")) and conn.execute(
         "SELECT 1 FROM companies WHERE id = ?", (row["company_id"],)).fetchone() is not None
     advert_text = "\n".join(t for t in (row.get("title") or "", description) if t)
+    pending = prep.pending(row, applied, config)
+    tier_move = _tier_move(conn, row, on_description)
+    moved_on = _moved_on(row, on_description, config)
+    # Read the advert first (30 Nov): a role scored on its card alone is drawn
+    # saying nothing of what its advert does or does not contain.
+    row = advert_rules.card_view(dict(row))
     return {"row": row, "id": int(item_id), "applied": applied, "is_open": is_open,
             "experience": experience.matches_for_advert(conn, advert_text),
             "company_known": company_known,
@@ -212,9 +219,9 @@ def model(conn, item_id: int, config: dict, notices=None) -> dict | None:
             "master_version": master_version, "unlaid": unlaid, "needs_copy": needs_copy,
             "asks_from": asks_from, "asks_working": asks_working, "asks": asks,
             "app": app, "card": card, "notices": list(notices or []),
-            "pending": prep.pending(row, applied, config),
-            "tier_move": _tier_move(conn, row, on_description),
-            "moved_on": _moved_on(row, on_description, config),
+            "pending": pending,
+            "tier_move": tier_move,
+            "moved_on": moved_on,
             "linkedin": linkedin_url(conn, row), "config": config,
             "thresholds": _thresholds(config), "floors": _floors(config)}
 
@@ -359,6 +366,8 @@ def _gate_mark(state) -> str:
         return '<span class="fail">Fails</span>'
     if state == rc.NOT_STATED:
         return '<span class="none">? Not stated</span>'
+    if state == rc.NOT_READ:
+        return '<span class="none">? Not read yet</span>'
     return '<span class="none">Not judged</span>'
 
 
@@ -483,7 +492,9 @@ def head_html(m: dict) -> str:
     kind = ("Contract" + _months(row) if eng == "contract" else "Permanent" if eng == "permanent"
             else "")
     source = jp.BOARDS.get(row.get("source"), bd.via(row.get("source")))
-    facts = [company, esc(row.get("location") or "Place not stated"), esc(kind), esc(source),
+    place = row.get("location") or ("Place not stated" if rc.advert_read(row)
+                                    else "No place on the card")
+    facts = [company, esc(place), esc(kind), esc(source),
              f'First seen {esc(day(row["first_seen"]))}' if row.get("first_seen") else ""]
     if hand_roles.is_hand(row):
         # Said as Jobs says it: the client or Client not named, the type
@@ -505,9 +516,14 @@ def head_html(m: dict) -> str:
 
 
 def _floor_words(m: dict) -> str:
+    """The floor a rate is judged against: the salary floor for a salary, the
+    day floor for a day or an hourly rate, and with no figure judged, the one
+    the engagement points at."""
     floors = m["floors"] or {}
+    basis = str(m["row"].get("rate_basis") or "").lower()
     eng = str(m["row"].get("engagement_type") or "").lower()
-    if eng == "permanent" and floors.get("salary"):
+    if (basis == "salary" or (basis not in ("day-rate", "hourly") and eng == "permanent")) \
+            and floors.get("salary"):
         return f"Floor £{int(floors['salary']):,} a year"
     if floors.get("day"):
         return f"Floor £{int(floors['day']):,} a day"
@@ -519,7 +535,7 @@ def _gate_tile(gate: str, name: str, state, body: str, line: str, attrs: str = "
     _mk, _st, mark_word = jp.STATE_MARKS[state]
     word = word or mark_word
     cls = jp.GATE_TONES.get(state, "is-neu")
-    glow = " gate-glow" if state in (rc.NOT_STATED, rc.FAILS) else ""
+    glow = " gate-glow" if state in jp.ASK_STATES + (rc.FAILS,) else ""
     icon = (f'<span class="gate-chip {cls}" aria-hidden="true"><svg viewBox="0 0 20 20" width="18" '
             'height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" '
             f'stroke-linejoin="round" aria-hidden="true" focusable="false">{jp.GATE_ICONS[state]}</svg></span>')
@@ -545,12 +561,19 @@ def tiles_html(m: dict) -> str:
             tiles.append(_gate_tile(gate, name, state, body, esc(line), 'data-fig="spec"',
                                     "gate-note fig-sub"))
             continue
-        line = (row.get(f"gate_{gate}_note") or "").strip()
+        line = jp.gate_note(row, gate, state)
         if gate == "rate":
             quote = (_rate_working(m) or {}).get("rate_quote")
             source = (_rate_working(m) or {}).get("rate_quote_from")
-            if quote and source != "disagrees":
+            if state == rc.NOT_READ:
+                pass
+            elif quote and source != "disagrees":
+                # The advert's own pay wording, and beside a verdict the floor
+                # it was judged against (owner, 30 Nov).
                 line = f"“{quote}”"
+                floor = _floor_words(m) if state in (rc.PASSES, rc.FAILS) else ""
+                if floor:
+                    line = f"{line}. {floor}."
             elif state == rc.NOT_STATED:
                 line = _floor_words(m)
             word, line, link = jp.rate_tile_words(row, state, jp.STATE_MARKS[state][2], line)

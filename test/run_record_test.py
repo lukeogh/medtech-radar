@@ -504,9 +504,12 @@ def score_record_checks() -> None:
           "a higher floor filters the same role and names the floor it used")
     default, _, _ = score_item.score_opportunity(
         opp, blocks, CFG, mock_fn=mocks.mock_scorer, floors=FLOORS)
-    check(default["tier"] == "top" and default["gate_cv"] == 1
+    # Read the advert first (30 Nov): a card passing Sector and CV is One
+    # question away until its advert is read.
+    check(default["tier"] == "question" and default["gate_cv"] == 1
           and default["filter_reason"] is None,
-          "left alone the same role is Top, as it always was")
+          "left alone the same role passes on its card, One question away until its "
+          "advert is read")
     generic = {"company": "Brightline Payments", "title": "Software Test Analyst",
                "location": "Manchester, England (Hybrid)", "salary_rate": "£45,000 per annum"}
     weak, _, _ = score_item.score_opportunity(
@@ -753,6 +756,9 @@ OTHER_WRITERS = {
     ("scripts/applications.py", "clear_applied"),
     ("scripts/serve_dashboard.py", "set_lifecycle"),
     ("scripts/touch.py", "cmd_mark.flip_opportunity"),
+    # auto_read, auto_read_at, auto_read_note: the automatic read's own record
+    ("scripts/auto_read.py", "_claim"),
+    ("scripts/auto_read.py", "_mark"),
 }
 
 
@@ -848,17 +854,20 @@ def history_failure_checks() -> None:
 def regate_checks() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         conn = radar_common.get_db(Path(tmp) / "regate.sqlite")
+        # Read in full, so the re-sort judges their Rate (a card score has no
+        # Rate verdict since 30 Nov).
+        spec = {"score_basis": "spec"}
         moves = seed(conn, **scored_row(pay_min=700.0, pay_max=700.0, gate_rate=1,
-                                        salary_rate="£700 per day"))
-        aux, _ = regate_rates.judge_row(scored_row(title="Steady role"), FLOORS, CFG)
-        stays = seed(conn, **{**scored_row(title="Steady role", role_key="k2"), **aux})
+                                        salary_rate="£700 per day", **spec))
+        aux, _ = regate_rates.judge_row(scored_row(title="Steady role", **spec), FLOORS, CFG)
+        stays = seed(conn, **{**scored_row(title="Steady role", role_key="k2", **spec), **aux})
         legacy = seed(conn, **scored_row(title="Legacy label", role_key="k3",
                                          pay_min=600.0, pay_max=600.0,
                                          prompt_version="pre-record",
-                                         score_model="unknown", scored_at=None))
+                                         score_model="unknown", scored_at=None, **spec))
         retired = seed(conn, **scored_row(title="Closed", role_key="k4",
                                           pay_min=600.0, pay_max=600.0,
-                                          closed_at="2026-11-02T00:00:00Z"))
+                                          closed_at="2026-11-02T00:00:00Z", **spec))
         snapshot = {i: row_of(conn, i) for i in (moves, stays, legacy, retired)}
 
         dry = regate_rates.regate(conn, CFG, FLOORS, write=False)
@@ -880,7 +889,7 @@ def regate_checks() -> None:
               and h[0]["prompt_version"] == "abcd1234"
               and h[0]["score_model"] == "claude-sonnet-4-6"
               and h[0]["scored_at"] == "2026-11-05T10:00:00Z"
-              and h[0]["score_basis"] == "card",
+              and h[0]["score_basis"] == "spec",
               "the history row holds the tier and gates it replaced, with the "
               "score's own date, basis, prompt version and model")
         now = row_of(conn, moves)
@@ -1308,7 +1317,7 @@ def history_semantics_checks() -> None:
         flip = seed(conn, **scored_row(role_key="flip", cv_match=55, gate_cv=0, tier="reading",
                                        failed_gates='["cv"]', pay_min=None, pay_max=None,
                                        pay_currency=None, pay_period=None, gate_rate=None,
-                                       salary_rate=""))
+                                       salary_rate="", score_basis="spec"))
         out = check_jobs.apply_page(conn, row_of(conn, flip), page, FLOORS, CFG, write=True,
                                     thresholds=defaults)
         conn.commit()
@@ -1344,16 +1353,20 @@ def history_semantics_checks() -> None:
             fixed, failed, _ = rescore.rescore_stale_cv(conn, CFG, {}, cap=5)
         held = history(conn, oid)
         seen = [(h["event"], h["writer"], h["tier"]) for h in held]
-        check(seen[:4] == [("scored", "process_email", "top"),
-                           ("replaced", "regate_rates", "filtered"),
-                           ("replaced", "check_jobs", "top"),
-                           ("replaced", "rescore", "question")]
-              and len(held) == 5 and held[4]["event"] == "scored"
-              and held[4]["writer"] == "rescore" and (fixed, failed) == (1, 0),
+        # A card score since 30 Nov: back from Filtered, the re-sort clears its
+        # Location and Rate to not read yet and it is One question away; the
+        # page checker's figure does not judge a Rate that is not read, so the
+        # re-score finds the state the page checker kept and keeps it once.
+        check(seen == [("scored", "process_email", "top"),
+                       ("replaced", "regate_rates", "filtered"),
+                       ("replaced", "check_jobs", "question"),
+                       ("scored", "rescore", "question")]
+              and (fixed, failed) == (1, 0),
               "a role taken through two regates, the page checker and a re-score keeps "
               f"each state once, in order ({seen})")
-        check(held[3]["cv_version"] == "cv-2026-10.txt"
-              and json.loads(held[3]["gates"]) == {"sector": 1, "cv": 1, "location": 1, "rate": 0}
+        check(held[2]["cv_version"] == "cv-2026-10.txt"
+              and json.loads(held[2]["gates"]) == {"sector": 1, "cv": 1, "location": None,
+                                                   "rate": None}
               and held[1]["filter_reason"] == "cv match under 95",
               "and what each one replaced carries the CV version, gates and reason it had")
         conn.close()
