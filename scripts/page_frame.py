@@ -338,6 +338,12 @@ def appbar_html(current: str, jobs: dict | None = None, page_name: str = "",
 # of their own, and these rules would reach it. A page that draws the
 # groups includes GROUPS_CSS and TITLES_CSS.
 
+# A hand with its thumb up, on the icons' 20 by 20 grid: the cuff, then the
+# thumb and the fist.
+_THUMB = ('<path d="M6.5 9v7.5h-2a1 1 0 0 1-1-1V10a1 1 0 0 1 1-1z"/>'
+          '<path d="M6.5 9l3-5.5a1.8 1.8 0 0 1 1.8 2.1L10.8 8H15a1.5 1.5 0 0 1 1.5 1.8'
+          'l-1 5.4a1.6 1.6 0 0 1-1.6 1.3H6.5"/>')
+
 # The groups' line icons (owner, 17 Nov): drawn on a 20 by 20 grid, no fill,
 # in the colour of their chip. Each group has one colour, page_frame's
 # --group-story, --group-jobs and --group-apps; Radar's own items and the
@@ -386,6 +392,10 @@ ICONS = {
     "list": '<line x1="8" y1="6" x2="16" y2="6"/><line x1="8" y1="10" x2="16" y2="10"/>'
             '<line x1="8" y1="14" x2="16" y2="14"/><line x1="4" y1="6" x2="4.5" y2="6"/>'
             '<line x1="4" y1="10" x2="4.5" y2="10"/><line x1="4" y1="14" x2="4.5" y2="14"/>',
+    # The owner's rating of where Radar placed a role: a thumb up for placed
+    # right, and the same hand turned over for placed wrong.
+    "thumb-up": _THUMB,
+    "thumb-down": f'<g transform="translate(0 20) scale(1 -1)">{_THUMB}</g>',
 }
 
 

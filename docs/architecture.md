@@ -106,7 +106,9 @@ read-only.
 The writes it takes. Acknowledge and its undo (POST /ack and /unack)
 stamp or clear `acknowledged_at` on one opportunity row. Applied and its
 undo (POST /apply and /unapply) mark a role applied for, see "Roles applied
-for" below. Prepare application (POST /prepare, behind a read-only page at
+for" below. Your rating (POST /rate) keeps the owner's rating of where Radar
+placed a role, and changes nothing on the role, see "Your rating" below.
+Prepare application (POST /prepare, behind a read-only page at
 GET /prepare/<id>) fetches an advert's full description and scores the role
 against it, see "Prepare application" below. The same page holds the role's
 tailored CV, with four writes of its own (POST /prepare/cv/open, save, reset
@@ -483,6 +485,98 @@ would take and those with a stored description to judge again, with the cost.
 `--write` is the free reset and re-sort (`regate_rates.regate`). `--read` reads
 and judges again through `auto_read.run`, within the cap, a role read before
 these rules scored again on its stored description (`prepare(..., again=True)`).
+
+## Your rating
+
+The owner rates how well Radar placed a role (owner's brief, 30 Nov 2026).
+Radar judges a role from limited information about what he wants and will get
+some wrong, so the role pane on Jobs has a section, Your rating, with two
+buttons: Placed right and Placed wrong. This is the capture and the storage
+only. A later brief reviews the ratings and proposes rule changes for him to
+approve.
+
+Two rules hold, and the code is built so that they cannot be broken by
+accident.
+
+- A rating never changes a role's tier, gates or score. `role_ratings.py`
+  writes to no table but `role_ratings`, and no scorer, re-sort or tier reads
+  that table. The only code that names it is the pane, the page's read, the
+  two actions below and the export (`test/run_feedback_test.py` pins the
+  list). Nothing tunes itself.
+- A role with no rating is unknown. Nothing records, counts or shows an
+  unrated role as right. There is no default entry, and the export lists
+  entries, never roles.
+
+**The control.** Placed right opens one text box, Why it suits you, and Save.
+Placed wrong opens What was wrong (one or more of Sector, CV match, Location,
+Rate, and Scored right, not a role I want), Where it belongs (one of Top
+prospects, One question away, Reading, Not for me, or none), a text box, Why,
+and Save. Once saved the section shows his rating, the date and his words, with
+Change, which opens the same two buttons on the rating on file. Changing a
+rating adds an entry and the earlier one stays. The section is on the pane of a
+role in any tier and any view. A role Radar has not scored has no placing and
+no section. It is built from the page's own section, button, field and pill
+styles, with the thumbs in the Jobs purple, and has no key of its own.
+
+**What is stored.** One row of `role_ratings` per entry: the role (the advert
+whose score the pane showed, the face of its repost chain), the time, up or
+down, what was wrong as a JSON list, where it belongs, his words as he typed
+them, and a snapshot of what Radar showed at that moment. The snapshot is the
+tier as the pane had it, the reason a Filtered role was filtered, the four
+gates each with its state, the word on its tile and its reason, card or full
+description, the scorer prompt version and the CV version.
+
+The snapshot is copied, not pointed at. `score_history` holds the tier, the
+four gates as pass or fail, the basis and the two versions, but no gate reason,
+and it cannot tell Not stated or Not read yet from not judged. A re-sort in
+code (`regate_rates`, the page checker) also changes the tier and the gates
+under the same score date, and a role scored on its card is shown as One
+question away whatever tier is stored. So what the pane showed is not in the
+record. Each entry does carry `scored_at`, the date of the score shown, which
+finds that score in `score_history` for its working and its reasons.
+
+**The snapshot is what the pane drew.** `role_ratings.shown` runs the page's
+own read (`build_dashboard.collect`, `jobs_page.build_model` and `find_role`)
+and takes the gates from `jobs_page.gate_tiles`, which Score's tiles are drawn
+from, so a state, a word or a reason cannot differ between the two. The
+section carries a mark, twelve hex characters of the snapshot, and a save
+sends it back. When it is not the mark of what Radar shows now, the role was
+scored or sorted again after the pane was drawn: the rating is refused with a
+409, and the page draws the pane again. With the automatic read running, a
+pane left open on a new role is the usual cause.
+
+**The actions he already takes.** Mark applied and Dismiss are signals too.
+Each leaves an implied entry in the same table, in the same transaction as its
+stamp, with the snapshot read before the stamp (`serve_dashboard.set_applied`
+and `set_lifecycle`, and `applications.move` for a move to Applied on the
+board, which marks the role applied as the button does). An implied entry
+names the action and holds no up or down. Whether applying or dismissing
+agrees with Radar depends on the tier the role was in, and that reading
+belongs to the review: applying for a Reading role says it was placed too low.
+Neither action collects a reason today, so the note is empty. Undo applied and
+Undo dismiss stamp `undone_at` on the entry, which stays on file. The actions
+do and ask what they always have, and never fail for this: with no snapshot,
+or an insert that fails, the action runs, nothing is kept and stderr says so.
+Acknowledge and Close role are not ratings and leave nothing.
+
+**Not yet rated.** The Show menu on Jobs has Not yet rated: the open roles,
+Top prospects, One question away and Reading, that have no rating of his own,
+under the usual tiers and in the open view's order, with no mark on a row. A
+rating on any advert of a repost chain rates the role. An implied entry does
+not: a role dismissed and brought back is still his to rate. Rating a role
+takes it out of the list, and the pane stays on it. Filtered roles are not in
+the list and can be rated from the Filtered view.
+
+**Getting the ratings out.** `scripts/feedback_export.py` prints every entry
+with its snapshot, the role's title, company and place, and whether it was
+implied. Plain text by default, JSON with `--json`. It opens the database with
+`mode=ro` and writes nothing.
+
+**The route.** POST /rate, behind the write guard like every write, with the
+role's id, the verdict, the pills, his words and the mark. A thumbs down with
+nothing marked wrong is a 400. The table arrives with `db/schema.sql`, so the
+first writer to open the database makes it. Before that a page reads every
+role as unrated and still draws.
 
 ## Roles applied for
 

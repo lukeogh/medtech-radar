@@ -404,6 +404,53 @@ CREATE TABLE IF NOT EXISTS news_sources (
   paused_at   TEXT                  -- NULL when the source is read
 );
 
+-- The owner's ratings of where Radar placed a role (owner's brief, 30 Nov
+-- 2026; role_ratings.py). One row per entry, and an entry is one of two
+-- kinds. His own rating, made on the Jobs role pane: verdict is up (placed
+-- right) or down (placed wrong), wrong is what he marked wrong as a JSON list
+-- of sector, cv, location, rate and not_wanted, belongs is where he said it
+-- belongs, and note is his words, as he typed them. Or an implied one, left
+-- by Mark applied or Dismiss: implied names the action, there is no verdict,
+-- because whether the action agrees with Radar depends on the tier the role
+-- was in, and note holds the reason the action collected, which is none
+-- today. undone_at is set on an implied entry when its action is undone.
+--
+-- The rest is what Radar showed for the role at that moment: tier and
+-- filter_reason as the pane had them, gates as JSON, each gate with its
+-- state, the word on its tile and its reason
+-- ({"sector": {"state": "passes", "word": "Passes", "reason": "..."}, ...}),
+-- score_basis card or spec, the scorer prompt version and the CV version.
+-- These are copied, not pointed at: score_history holds no gate reason and
+-- cannot tell not stated or not read yet from not judged, and a re-sort in
+-- code changes the tier and the gates under the same score date. scored_at
+-- is the date of the score shown, which finds that score in score_history.
+--
+-- A rating never changes a role: nothing here is read by a scorer, a re-sort
+-- or a tier. A role with no row here is unrated, which is unknown, never
+-- right. Changing a rating adds a row. Rows are never deleted.
+CREATE TABLE IF NOT EXISTS role_ratings (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  opportunity_id  INTEGER NOT NULL,   -- the advert whose score the pane showed
+  rated_at        TEXT NOT NULL,
+  verdict         TEXT CHECK (verdict IS NULL OR verdict IN ('up','down')),
+  implied         TEXT CHECK (implied IS NULL OR implied IN ('applied','dismissed')),
+  wrong           TEXT,               -- JSON list, a down rating only
+  belongs         TEXT CHECK (belongs IS NULL OR belongs IN
+                    ('top','question','reading','not_for_me')),
+  note            TEXT,
+  tier            TEXT,               -- top | question | reading | filtered, NULL if unscored
+  filter_reason   TEXT,
+  gates           TEXT,               -- JSON, see above
+  score_basis     TEXT,               -- card | spec
+  prompt_version  TEXT,
+  cv_version      TEXT,
+  scored_at       TEXT,
+  undone_at       TEXT,
+  CHECK ((verdict IS NULL) <> (implied IS NULL))
+);
+CREATE INDEX IF NOT EXISTS idx_role_ratings_opportunity
+  ON role_ratings (opportunity_id, id);
+
 CREATE TABLE IF NOT EXISTS meta (
   key   TEXT PRIMARY KEY,
   value TEXT

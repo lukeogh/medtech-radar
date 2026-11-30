@@ -96,6 +96,7 @@ import news_sources
 import sources_page
 import home_page
 import prepare_application
+import role_ratings
 import score_item
 import tailored_cv
 import watchlist
@@ -277,7 +278,7 @@ def render_jobs(selected: int | None, query: dict) -> tuple[int, bytes, str]:
         payload = jobs_page.queue_payload(model, view, current_key, reading)
         return 200, json.dumps(payload).encode(), "application/json"
     if part == "reading":
-        payload = jobs_page.reading_payload(model, current_key)
+        payload = jobs_page.reading_payload(model, current_key, view)
         return 200, json.dumps(payload).encode(), "application/json"
     if part == "board":
         import board_page
@@ -941,6 +942,13 @@ def set_lifecycle(item_id: int, action: str) -> dict:
     A role marked applied can be neither closed nor dismissed. It is out
     of the open views already, and Undo on the Applied list is the way
     back to a role these verdicts can reach.
+
+    Dismiss is a signal about where Radar placed the role, so it leaves an
+    implied entry in role_ratings, with what Jobs showed for the role when it
+    was pressed, in the same transaction as the stamp. Undismiss marks that
+    entry undone. Dismiss does and asks what it always has: it collects no
+    reason, and a failure to keep the entry never stops it. Close role is not
+    a rating and leaves none.
     """
     scope = " (id = ? OR (role_key IS NOT NULL AND role_key = ?))"
     statements = {
@@ -972,12 +980,20 @@ def set_lifecycle(item_id: int, action: str) -> dict:
         if target is None:
             return {"ok": False, "note": f"no opportunity {item_id}"}
         key = target["role_key"]
+        # What Jobs shows for the role now, read before the stamp.
+        shown = (role_ratings.shown_quietly(conn, item_id)
+                 if action == "dismiss" else None)
         params = ((radar_common.now_iso(), item_id, key) if stamps
                   else (item_id, key))
         cur = conn.execute(sql, params)
         # Acting on a role is reading it (the Jobs page's New).
         if stamps and cur.rowcount:
             radar_common.mark_read(conn, item_id, key)
+        if cur.rowcount and action == "dismiss":
+            role_ratings.record_implied(conn, role_ratings.DISMISSED, shown,
+                                        params[0])
+        elif cur.rowcount and action == "undismiss":
+            role_ratings.undo_implied(conn, item_id, key, role_ratings.DISMISSED)
         conn.commit()
         if cur.rowcount == 0:
             return _refused(conn, item_id,
@@ -987,6 +1003,22 @@ def set_lifecycle(item_id: int, action: str) -> dict:
         return {"ok": False, "note": f"database busy, try again. {err}"}
     finally:
         conn.close()
+
+
+def save_rating(item_id: int, rating: dict) -> dict:
+    """Your rating on the Jobs role pane: keep the owner's rating of where
+    Radar placed a role. rating is what role_ratings.clean returned. Only the
+    role_ratings table is written: the role's tier, gates and score stay
+    exactly as they were, and nothing reads a rating to change one. The
+    answer carries the pane's section drawn again, with the rating in it. See
+    role_ratings.save for what is refused."""
+    def go(conn):
+        result = role_ratings.save(conn, item_id, rating)
+        if result.get("ok"):
+            result["html"] = jobs_page.rating_section(result.pop("face"),
+                                                      result.pop("entry"))
+        return result
+    return _write(go)
 
 
 CV_REFERENCE_MAX = 200
@@ -1058,6 +1090,14 @@ def set_applied(item_id: int, on: bool, cv: str | None = None) -> dict:
     none). A reference the request names itself is still checked by the
     route, so junk is a 400 as before, and is not recorded: what is recorded
     is what Save CV stored, never what a request says it was.
+
+    Mark applied is a signal about where Radar placed the role, so it leaves
+    an implied entry in role_ratings, with what Jobs showed for the role when
+    it was pressed, in the same transaction as the stamp. The snapshot is
+    read before the lock and the stamp, because the stamp moves the role to
+    the Applied view. Undo marks the entry undone (applications.clear_applied).
+    Mark applied does and asks what it always has, and a failure to keep the
+    entry never stops it.
     """
     try:
         conn = radar_common.get_db(db_path())
@@ -1074,11 +1114,13 @@ def set_applied(item_id: int, on: bool, cv: str | None = None) -> dict:
             if radar_common.role_is_applied(conn, item_id):
                 return {"ok": False,
                         "note": "that role is already marked applied"}
+            shown = role_ratings.shown_quietly(conn, item_id)
             radar_common.begin_write(conn)
             count = applications.stamp_applied(conn, item_id, target["role_key"], now)
             # Radar fills Applied on the applications board.
             if count:
                 applications.on_applied(conn, item_id, now)
+                role_ratings.record_implied(conn, role_ratings.APPLIED, shown, now)
         else:
             # Once the owner has moved the application on, the board is
             # where it moves back, so Undo here is refused.
@@ -2031,6 +2073,26 @@ class Handler(BaseHTTPRequestHandler):
                 return
             result = set_lifecycle(item_id, path[1:])
             self._send(200 if result["ok"] else 409,
+                       json.dumps(result).encode(), "application/json")
+            return
+        if path == "/rate":
+            body = self._read_json_body()
+            item_id = body.get("id") if isinstance(body, dict) else None
+            # The same id rule as /apply: a real integer that SQLite can hold.
+            if (not isinstance(item_id, int) or isinstance(item_id, bool)
+                    or not -2 ** 63 <= item_id < 2 ** 63):
+                self._send(400, b'{"ok": false, "note": "id must be an integer"}',
+                           "application/json")
+                return
+            try:
+                rating = role_ratings.clean(body)
+            except ValueError as err:
+                self._send(400, json.dumps(
+                    {"ok": False, "note": str(err)}).encode(),
+                    "application/json")
+                return
+            result = save_rating(item_id, rating)
+            self._send(200 if result.get("ok") else 409,
                        json.dumps(result).encode(), "application/json")
             return
         if path in ("/apply", "/unapply"):

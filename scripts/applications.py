@@ -283,12 +283,17 @@ def stamp_applied(conn, item_id: int, role_key, now: str | None = None) -> int:
 
 
 def clear_applied(conn, item_id: int, role_key) -> int:
-    """Clear every applied stamp on the role's chain, as Undo applied does."""
+    """Clear every applied stamp on the role's chain, as Undo applied does.
+    The implied rating that marking it applied left (role_ratings) stays on
+    file, marked undone."""
     cur = conn.execute(
         "UPDATE opportunities SET applied_at = NULL, applied_cv = NULL"
         " WHERE (id = ? OR (role_key IS NOT NULL AND role_key = ?))"
         " AND applied_at IS NOT NULL",
         (item_id, role_key))
+    if cur.rowcount:
+        import role_ratings
+        role_ratings.undo_implied(conn, item_id, role_key, role_ratings.APPLIED)
     return cur.rowcount
 
 
@@ -313,6 +318,19 @@ def _stamp_role(conn, row, now) -> int | None:
             if stamp_applied(conn, other["id"], row["role_key"], now):
                 return other["id"]
     return None
+
+
+def _shown_before(conn, app_id: int) -> dict | None:
+    """What Jobs shows for an application's role, when a move is about to mark
+    it applied: read before the lock and the stamp, for the implied rating the
+    stamp leaves (role_ratings). None when the role is applied already, so
+    nothing will be stamped, and when there is nothing to read."""
+    import role_ratings
+    row = conn.execute("SELECT opportunity_id FROM applications WHERE id = ?",
+                       (app_id,)).fetchone()
+    if row is None or row[0] is None or rc.role_is_applied(conn, row[0]):
+        return None
+    return role_ratings.shown_quietly(conn, row[0])
 
 
 def _undoing(conn, app: dict, to: str) -> dict | None:
@@ -340,7 +358,9 @@ def move(conn, app_id: int, to: str, reason=None, expect=None,
     Undo does, clears the stamp and needs a saved CV. undo says this move takes
     back the owner's last one: the item gets back the day it entered its
     column, its last movement and its Follow up record, and a stamp that move
-    made is cleared, so an Undo leaves the item as it was. Commits."""
+    made is cleared, so an Undo leaves the item as it was. A move that
+    stamps the role applied leaves the implied rating Mark applied leaves
+    (role_ratings), and clearing the stamp marks it undone. Commits."""
     if to not in STAGES:
         return {"ok": False, "note": "Choose a column from the Move to menu."}
     if to == "closed":
@@ -351,6 +371,7 @@ def move(conn, app_id: int, to: str, reason=None, expect=None,
     if expect is not None and expect not in STAGES:
         return {"ok": False, "note": "The page sent a column it does not have. Reload it."}
     now = now or rc.now_iso()
+    shown = _shown_before(conn, app_id) if to in APPLIED_STAGES else None
     rc.begin_write(conn)
     app = conn.execute("SELECT * FROM applications WHERE id = ?", (app_id,)).fetchone()
     if app is None or app["stage"] is None:
@@ -373,6 +394,8 @@ def move(conn, app_id: int, to: str, reason=None, expect=None,
         if stamped is None:
             return _refuse(conn, "No advert of that role is open any more (acknowledged, closed, "
                                  "dismissed or expired), so it cannot be marked applied.")
+        import role_ratings
+        role_ratings.record_implied(conn, role_ratings.APPLIED, shown, now)
     if to == "preparing":
         if not _saved_cv(conn, app["role_ref"]):
             return _refuse(conn, "Preparing is for a role with a tailored CV saved, and this "

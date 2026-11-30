@@ -14,7 +14,8 @@
    No single-key shortcut, key hint or list of keys anywhere on the page.
 3. The role pane (owner, 17 Nov): a larger title over the row's facts, the
    actions, Score with the tier's pill and the four gates (Not stated amber,
-   the CV figure inside its gate, no record line), the reasons with their
+   the CV figure inside its gate, no record line), Your rating (checked in
+   test/run_feedback_test.py), the reasons with their
    quotes marked in the advert, the asks summary only once there are asks,
    the details, and the company only when its page exists. The advert, or
    "Advert not read yet." beside Prepare application, and no middle dot.
@@ -876,7 +877,7 @@ def advert_checks(tmp: Path) -> None:
           "15px, the word and the reason 14px")
     heads = re.findall(r'<header class="sec-head"><span class="gchip g-([a-z]+)" aria-hidden="true">'
                        r'.*?</span><h3 class="sec-title" id="([a-z]+)-heading">', html, re.S)
-    check(heads[:2] == [("jobs", "score"), ("jobs", "details")]
+    check(heads[:3] == [("jobs", "score"), ("jobs", "rating"), ("jobs", "details")]
           and ('jobs', 'advert') in [(g, k) for g, k in re.findall(
               r'<header class="sec-head advert-head"><span class="gchip g-([a-z]+)".*?id="([a-z]+)-heading"',
               html, re.S)],

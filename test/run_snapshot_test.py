@@ -170,6 +170,7 @@ import insights_page  # noqa: E402,F401
 import jobs_page  # noqa: E402,F401
 import page_frame  # noqa: E402,F401
 import prepare_page  # noqa: E402,F401
+import role_ratings  # noqa: E402
 import score_item  # noqa: E402
 import watchlist  # noqa: E402,F401
 import watchlist_page  # noqa: E402,F401
@@ -325,6 +326,20 @@ def build_db() -> dict:
     # Two roles added by hand, stored and scored through the real paths.
     hand = seed_hand_sample.seed(DB, FROZEN.strftime("%Y-%m-%dT%H:%M:%SZ"))
     ids["hand_upwork"], ids["hand_fixed"] = hand["upwork"], hand["fixed"]
+    # One role rated, placed wrong, through the real path, so that its pane
+    # shows a saved rating and Not yet rated lists the open roles without it.
+    conn = rc.get_db(DB)
+    try:
+        state = role_ratings.shown(conn, ids["Q2"])
+        saved = role_ratings.save(conn, ids["Q2"], {
+            "verdict": "down", "wrong": ["location"], "belongs": "reading",
+            "note": "Four days a week in Edinburgh is a no, not a question.",
+            "mark": state["mark"]}, now=FROZEN.strftime("%Y-%m-%dT%H:%M:%SZ"))
+        if not saved.get("ok"):
+            raise RuntimeError(f"the sample rating was not saved: {saved.get('note')}")
+    finally:
+        conn.close()
+    ids["rated"] = ids["Q2"]
     return ids
 
 
@@ -338,6 +353,7 @@ def views(ids: dict) -> list[tuple[str, str]]:
         ("home-done", "/?show=done"),
         ("jobs-open", "/jobs"),
         ("jobs-reading-open", "/jobs?reading=1"),
+        ("jobs-unrated", "/jobs?show=unrated"),
         ("jobs-applied-list", "/jobs?show=applied&layout=list"),
         ("jobs-applied-board", "/jobs?show=applied"),
         ("jobs-acknowledged", "/jobs?show=acknowledged"),
@@ -347,6 +363,7 @@ def views(ids: dict) -> list[tuple[str, str]]:
         ("role-reading", f"/jobs/{ids['R1']}"),
         ("role-filtered", f"/jobs/{ids['F1']}?show=filtered"),
         ("role-applied", f"/jobs/{ids['A2']}?show=applied"),
+        ("role-rated", f"/jobs/{ids['rated']}"),
         ("prepare", f"/prepare/{ids['T1']}"),
         ("role-hand-upwork", f"/jobs/{ids['hand_upwork']}"),
         ("role-hand-fixed", f"/jobs/{ids['hand_fixed']}"),
