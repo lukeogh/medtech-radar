@@ -15,9 +15,11 @@ the CV version.
 A role with no rating is not listed, and nothing here counts one. No rating
 means unknown, never right.
 
-Read only. The database is opened with mode=ro, so the script creates
-nothing, migrates nothing and writes nothing, and can run beside the inbox.
-It makes no model call and touches no network. Oldest entry first.
+Read only. The database is opened with mode=ro, so nothing in it is created,
+migrated or written, and the script can run beside the inbox. SQLite may leave
+its own -wal and -shm files beside a database that no other program has open,
+as it does for every read-only page the dashboard draws. It makes no model
+call and touches no network. Oldest entry first.
 """
 
 from __future__ import annotations

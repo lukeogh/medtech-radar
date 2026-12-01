@@ -32,7 +32,13 @@ Every entry carries what the Jobs pane showed for the role at that moment
 tile and its reason, card or full description, the scorer prompt version and
 the CV version. It is taken through the page's own code (shown), so it is what
 the pane drew, and his own rating is refused when the pane he rated from no
-longer matches what Radar shows (the mark the pane carries).
+longer matches what Radar shows (the mark the pane carries). An implied entry
+is not kept at all when the pane the action came from showed something else.
+
+A rating is of one placing. When Radar scores or sorts the role again, so
+that its tier or a gate's state is no longer the one he rated (stands), the
+placing it shows has no rating: the role is not yet rated again, and the pane
+shows his rating as one of an earlier placing. The entry itself never changes.
 """
 
 from __future__ import annotations
@@ -62,6 +68,7 @@ IMPLIED_WORDS = {APPLIED: "Marked applied", DISMISSED: "Dismissed"}
 NOTE_LABELS = {UP: "Why it suits you", DOWN: "Why"}
 NOTE_MAX = 2000
 MARK_MAX = 64
+GATES = ("sector", "cv", "location", "rate")
 
 
 def has_table(conn) -> bool:
@@ -105,6 +112,41 @@ def mark(snap: dict) -> str:
     mark of what it drew, and a rating sends it back."""
     text = json.dumps(snap, sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+
+
+def stands(entry: dict, snap: dict) -> bool:
+    """Whether a rating is of the placing a snapshot shows: the same tier and
+    the same state at each of the four gates. The words of a reason, the CV
+    figure and the order a chain's places are said in may differ, because
+    none of them is what Radar judged. A role scored on its card and then on
+    its advert does not stand, since Location and Rate leave Not read yet."""
+    if entry.get("tier") != snap.get("tier"):
+        return False
+    kept = entry.get("gates") if isinstance(entry.get("gates"), dict) else {}
+    now = snap.get("gates") if isinstance(snap.get("gates"), dict) else {}
+
+    def state(gates: dict, gate: str):
+        held = gates.get(gate)
+        return held.get("state") if isinstance(held, dict) else None
+
+    return all(state(kept, gate) == state(now, gate) for gate in GATES)
+
+
+def pane_mark(body) -> str | None:
+    """The mark a page sent with an action, of what its pane showed, or None
+    when it sent none, as the archive, Prepare application and the board do."""
+    seen = body.get("shown") if isinstance(body, dict) else None
+    return seen if isinstance(seen, str) and 0 < len(seen) <= MARK_MAX else None
+
+
+def as_seen(state: dict | None, seen: str | None) -> dict | None:
+    """state, for an implied entry, unless the pane the action came from said
+    what it showed and Radar shows something else by now. Then there is no
+    snapshot of what he acted on, so None, and no entry is kept: the action
+    is on the role itself, and what it implied about the placing is unknown."""
+    if state is None or seen is None or state["mark"] == seen:
+        return state
+    return None
 
 
 def shown(conn, item_id: int, config: dict | None = None) -> dict | None:
@@ -172,6 +214,8 @@ def clean(body) -> dict:
     belongs = body.get("belongs")
     if belongs == "":
         belongs = None
+    if belongs is not None and not isinstance(belongs, str):
+        raise ValueError("Where it belongs must be one of the four.")
     if wrong_raw is None:
         wrong_raw = []
     if not isinstance(wrong_raw, list) or not all(isinstance(w, str) for w in wrong_raw):
@@ -211,8 +255,8 @@ def _insert(conn, state: dict, now: str, verdict=None, implied=None, wrong=None,
     return cur.lastrowid
 
 
-STALE_NOTE = ("Radar has scored or sorted this role again since the page was "
-              "drawn. The page now shows it as it stands.")
+STALE_NOTE = ("What Radar shows for this role has changed since the page was "
+              "drawn. The page shows it as it stands now.")
 UNSCORED_NOTE = "Radar has not scored this role yet, so it has no placing to rate."
 
 
@@ -224,8 +268,9 @@ def save(conn, item_id: int, rating: dict, now: str | None = None,
     advert whose score the pane shows, with the snapshot of this moment. It is
     refused when Radar has not scored the role, and when the mark the pane
     sent is not the mark of what Radar shows now: the role was scored or
-    sorted again after the pane was drawn, and what he rated is no longer
-    there to keep. Nothing but role_ratings is written. On success the result
+    sorted again after the pane was drawn, or another advert of its chain was
+    seen and its places are said in another order, and what he rated is no
+    longer there to keep. Nothing but role_ratings is written. On success the result
     carries the entry and the face, for the pane's section to be drawn again.
     """
     state = shown(conn, item_id, config)

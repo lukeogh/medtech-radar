@@ -423,7 +423,8 @@ CREATE TABLE IF NOT EXISTS news_sources (
 -- These are copied, not pointed at: score_history holds no gate reason and
 -- cannot tell not stated or not read yet from not judged, and a re-sort in
 -- code changes the tier and the gates under the same score date. scored_at
--- is the date of the score shown, which finds that score in score_history.
+-- is the date of the score shown, which finds that score's rows in
+-- score_history: the row it was scored with, and one for each re-sort since.
 --
 -- A rating never changes a role: nothing here is read by a scorer, a re-sort
 -- or a tier. A role with no row here is unrated, which is unknown, never
