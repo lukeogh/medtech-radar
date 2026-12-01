@@ -923,7 +923,7 @@ def _refused(conn, item_id: int, applied_matters: bool = False) -> dict:
                     "action expects, maybe already handled"}
 
 
-def set_lifecycle(item_id: int, action: str) -> dict:
+def set_lifecycle(item_id: int, action: str, seen: str | None = None) -> dict:
     """close, unclose, dismiss or undismiss on one opportunity row.
 
     The two human verdicts the lifecycle takes: the role is confirmed
@@ -945,10 +945,13 @@ def set_lifecycle(item_id: int, action: str) -> dict:
 
     Dismiss is a signal about where Radar placed the role, so it leaves an
     implied entry in role_ratings, with what Jobs showed for the role when it
-    was pressed, in the same transaction as the stamp. Undismiss marks that
-    entry undone. Dismiss does and asks what it always has: it collects no
-    reason, and a failure to keep the entry never stops it. Close role is not
-    a rating and leaves none.
+    was pressed, in the same transaction as the stamp. seen is the mark of
+    what the pane showed, which the Jobs page sends: when Radar shows
+    something else by then, the role was scored or sorted again under the
+    pane, there is no snapshot of what he acted on, and no entry is kept.
+    Undismiss marks the entry undone. Dismiss does and asks what it always
+    has: it collects no reason, and a failure to keep the entry never stops
+    it. Close role is not a rating and leaves none.
     """
     scope = " (id = ? OR (role_key IS NOT NULL AND role_key = ?))"
     statements = {
@@ -981,7 +984,7 @@ def set_lifecycle(item_id: int, action: str) -> dict:
             return {"ok": False, "note": f"no opportunity {item_id}"}
         key = target["role_key"]
         # What Jobs shows for the role now, read before the stamp.
-        shown = (role_ratings.shown_quietly(conn, item_id)
+        shown = (role_ratings.as_seen(role_ratings.shown_quietly(conn, item_id), seen)
                  if action == "dismiss" else None)
         params = ((radar_common.now_iso(), item_id, key) if stamps
                   else (item_id, key))
@@ -1066,7 +1069,8 @@ def clean_cv_reference(value) -> str | None:
     return text
 
 
-def set_applied(item_id: int, on: bool, cv: str | None = None) -> dict:
+def set_applied(item_id: int, on: bool, cv: str | None = None,
+                seen: str | None = None) -> dict:
     """Mark a role applied for, or undo it. One row takes the stamp.
 
     The stamp is the moment of the click and the saved CV reference, on the
@@ -1095,7 +1099,9 @@ def set_applied(item_id: int, on: bool, cv: str | None = None) -> dict:
     an implied entry in role_ratings, with what Jobs showed for the role when
     it was pressed, in the same transaction as the stamp. The snapshot is
     read before the lock and the stamp, because the stamp moves the role to
-    the Applied view. Undo marks the entry undone (applications.clear_applied).
+    the Applied view. seen is the mark of what the pane showed, as for
+    Dismiss (set_lifecycle): when Radar shows something else by then, no
+    entry is kept. Undo marks the entry undone (applications.clear_applied).
     Mark applied does and asks what it always has, and a failure to keep the
     entry never stops it.
     """
@@ -1114,7 +1120,8 @@ def set_applied(item_id: int, on: bool, cv: str | None = None) -> dict:
             if radar_common.role_is_applied(conn, item_id):
                 return {"ok": False,
                         "note": "that role is already marked applied"}
-            shown = role_ratings.shown_quietly(conn, item_id)
+            shown = role_ratings.as_seen(
+                role_ratings.shown_quietly(conn, item_id), seen)
             radar_common.begin_write(conn)
             count = applications.stamp_applied(conn, item_id, target["role_key"], now)
             # Radar fills Applied on the applications board.
@@ -2071,7 +2078,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(400, b'{"ok": false, "note": "id must be an integer"}',
                            "application/json")
                 return
-            result = set_lifecycle(item_id, path[1:])
+            result = set_lifecycle(item_id, path[1:], role_ratings.pane_mark(body))
             self._send(200 if result["ok"] else 409,
                        json.dumps(result).encode(), "application/json")
             return
@@ -2114,7 +2121,8 @@ class Handler(BaseHTTPRequestHandler):
                     {"ok": False, "note": str(err)}).encode(),
                     "application/json")
                 return
-            result = set_applied(item_id, path == "/apply", cv)
+            result = set_applied(item_id, path == "/apply", cv,
+                                 role_ratings.pane_mark(body))
             self._send(200 if result["ok"] else 409,
                        json.dumps(result).encode(), "application/json")
             return

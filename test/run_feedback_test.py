@@ -27,6 +27,12 @@
 9. Wording and look: the brief's words, no middle dot, em dash, semicolon or
    exclamation mark, no key of its own, the icons in the Jobs colour, the
    existing styles, a phone's sizes.
+10. A rating is of one placing. Once Radar scores or sorts the role again the
+    role is not yet rated again, and its pane shows the rating as one of the
+    placing it was made on. A change of words alone is no new judgement.
+11. The lines of the page script that carry each behaviour of the control.
+    The script itself is driven in a browser by hand, as the Jobs page's
+    script always has been.
 
 Fixture companies only. No network beyond a loopback server this runner
 starts, no model, no n8n. Exits non-zero on any failure.
@@ -473,6 +479,9 @@ def save_checks(tmp: Path) -> None:
             "a place that is not one of the four":
                 {"id": down, "verdict": "down", "wrong": ["rate"], "belongs": "bin",
                  "shown": shown[down]},
+            "a place that is a list":
+                {"id": down, "verdict": "down", "wrong": ["rate"], "belongs": ["top"],
+                 "shown": shown[down]},
             "words that are not text":
                 {"id": down, "verdict": "up", "note": 7, "shown": shown[down]},
             "words past the cap":
@@ -576,12 +585,53 @@ def save_checks(tmp: Path) -> None:
                                                 "wrong": ["rate"], "shown": new})
     last = ratings(db)[-1]
     check(s_stale == 409 and r_stale.get("stale") is True and count_stale == 4
-          and "again" in r_stale.get("note", ""),
+          and r_stale.get("note") == rr.STALE_NOTE and "has changed" in rr.STALE_NOTE,
           "a rating made on a pane that no longer shows what Radar shows is refused, "
-          "says the role was scored or sorted again, and keeps nothing")
+          "says that what Radar shows has changed, and keeps nothing")
     check(old != new and s_fresh == 200 and last["tier"] == "question"
           and json.loads(last["gates"])["rate"]["state"] == rc.FAILS,
           "and from the pane drawn again it saves, with what that pane shows")
+
+    # A rating saves from the pane of a role in any state, with what that pane shows.
+    states = tmp / "states.sqlite"
+    conn = rc.get_db(states)
+    wanted = {
+        "acknowledged": put(conn, "State Ack", "Sk Co", acknowledged_at=ago(1)),
+        "applied": put(conn, "State Applied", "Sp Co", applied_at=ago(1),
+                       tier="question", gate_rate=0),
+        "applied on its card": card(conn, "State Card Applied", "Sc Co", applied_at=ago(1)),
+        "dismissed": put(conn, "State Dismissed", "Sd Co", dismissed_at=ago(1)),
+        "closed": put(conn, "State Closed", "Sl Co", closed_at=ago(1), closed_source="manual",
+                      tier="reading", gate_cv=0, cv_match=40),
+        "expired": put(conn, "State Expired", "Se Co", expired_at=ago(1)),
+        "with no role key": put(conn, "State Keyless", "Sn Co", role_key=None),
+        "filtered": put(conn, "State Filtered", "Sf Co", tier="filtered", gate_sector=0,
+                        cv_match=9, filter_reason="Not medtech"),
+    }
+    conn.close()
+    query = {"acknowledged": "&show=acknowledged", "applied": "&show=applied&layout=list",
+             "applied on its card": "&show=applied&layout=list", "filtered": "&show=filtered"}
+    saved_from = {}
+    with serving(states) as port:
+        for name, oid in wanted.items():
+            html = fragment(port, oid, query.get(name, "")).get("html", "")
+            status, got = post(port, "/rate", {"id": oid, "verdict": "down", "wrong": ["cv"],
+                                               "shown": mark_of(html)})
+            entry = ratings(states)[-1] if status == 200 else {}
+            saved_from[name] = (status == 200 and got.get("ok")
+                                and entry.get("opportunity_id") == oid
+                                and jobs_page.TIER_WORDS.get(entry.get("tier")) == pill_of(html)
+                                and 'class="rate-saved"' in got.get("html", ""))
+    check(all(saved_from.values()) and len(ratings(states)) == len(wanted),
+          "a rating saves first time from the pane of an acknowledged, applied, dismissed, "
+          "closed, expired, filtered or keyless role, with the tier that pane shows "
+          f"(failed: {[n for n, ok in saved_from.items() if not ok]})")
+    card_applied = [r for r in ratings(states)
+                    if r["opportunity_id"] == wanted["applied on its card"]][0]
+    check(card_applied["tier"] == "top" and card_applied["score_basis"] == "card"
+          and json.loads(card_applied["gates"])["location"]["state"] == rc.NOT_READ,
+          "an applied role keeps the tier it was applied with, as its pane shows, card "
+          "score or not")
 
 
 # ------------------------------------------------------------------ 4. no rating is unknown
@@ -809,6 +859,53 @@ def implied_checks(tmp: Path) -> None:
           "and on a connection whose database has no ratings table yet, keeping an "
           "implied entry and marking one undone both do nothing")
 
+    # The Jobs pane says what it showed. Pressed on a pane Radar has since
+    # scored or sorted the role out of, the action runs and leaves no entry.
+    seen_db = tmp / "implied-seen.sqlite"
+    conn = rc.get_db(seen_db)
+    stale_dismiss = put(conn, "Stale Dismiss", "Sd Co")
+    fresh_dismiss = put(conn, "Fresh Dismiss", "Fd Co")
+    stale_apply = put(conn, "Stale Apply", "Sa Co")
+    fresh_apply = put(conn, "Fresh Apply", "Fa Co")
+    no_mark = put(conn, "No Mark", "Nm Co")
+    junk_mark = put(conn, "Junk Mark", "Jm Co")
+    conn.close()
+    with serving(seen_db) as port:
+        marks = {oid: mark_of(fragment(port, oid).get("html", ""))
+                 for oid in (stale_dismiss, fresh_dismiss, stale_apply, fresh_apply)}
+        raw = sqlite3.connect(seen_db)
+        raw.execute("UPDATE opportunities SET tier = 'reading', gate_cv = 0, cv_match = 40"
+                    " WHERE id IN (?, ?)", (stale_dismiss, stale_apply))
+        raw.commit()
+        raw.close()
+        got = {
+            "stale dismiss": post(port, "/dismiss", {"id": stale_dismiss,
+                                                     "shown": marks[stale_dismiss]}),
+            "fresh dismiss": post(port, "/dismiss", {"id": fresh_dismiss,
+                                                     "shown": marks[fresh_dismiss]}),
+            "stale apply": post(port, "/apply", {"id": stale_apply, "shown": marks[stale_apply]}),
+            "fresh apply": post(port, "/apply", {"id": fresh_apply, "shown": marks[fresh_apply]}),
+            "no mark": post(port, "/dismiss", {"id": no_mark}),
+            "junk mark": post(port, "/apply", {"id": junk_mark, "shown": 12345}),
+        }
+    stamps = {r[0]: (r[1], r[2]) for r in sqlite3.connect(seen_db).execute(
+        "SELECT id, dismissed_at, applied_at FROM opportunities")}
+    kept_for = {r["opportunity_id"]: r for r in ratings(seen_db)}
+    check(all(status == 200 and body.get("ok") for status, body in got.values())
+          and stamps[stale_dismiss][0] and stamps[fresh_dismiss][0] and stamps[no_mark][0]
+          and stamps[stale_apply][1] and stamps[fresh_apply][1] and stamps[junk_mark][1],
+          "Dismiss and Mark applied run the same whatever the pane says it showed")
+    check(set(kept_for) == {fresh_dismiss, fresh_apply, no_mark, junk_mark}
+          and kept_for[fresh_dismiss]["tier"] == "top" and kept_for[fresh_apply]["tier"] == "top",
+          "pressed on a pane that still shows what Radar shows, each leaves its implied "
+          "entry; on a pane Radar has since sorted the role out of, none, because there "
+          "is no snapshot of what he acted on; and a page that sends no mark, as the "
+          f"archive and Prepare application do, leaves one as before ({sorted(kept_for)})")
+    check(rr.pane_mark({"shown": "abc"}) == "abc" and rr.pane_mark({"shown": ""}) is None
+          and rr.pane_mark({"shown": 5}) is None and rr.pane_mark({"shown": "x" * 65}) is None
+          and rr.pane_mark(None) is None and rr.pane_mark({}) is None,
+          "the mark a page sends is text of a sensible length or it is no mark")
+
     # The applications board: a move into Applied marks the role applied too.
     board = tmp / "implied-board.sqlite"
     conn = rc.get_db(board)
@@ -912,9 +1009,12 @@ def unrated_checks(tmp: Path) -> None:
     after = page(db, view="unrated")
     check(status == 200 and rows_of(after) == open_ids[1:]
           and "Not yet rated 4" in words(after)
-          and rows_of(json.loads(b_q)["html"]) == open_ids[1:],
+          and rows_of(json.loads(b_q)["html"]) == open_ids[1:]
+          and json.loads(b_q)["unrated"] == 4
+          and re.search(r'Not yet rated <span class="chip-count" data-unrated-count>4</span>',
+                        after) is not None,
           "rating a role takes it out of the list and off the count, the page and the "
-          "queue fragment alike")
+          "queue fragment alike, and the fragment carries the count for the Show menu")
     check(rated_pane.get("listed") is False
           and f'data-step="next" data-id="{top_b}"' in rated_pane.get("html", "")
           and 'pn-prev is-disabled' in rated_pane.get("html", "")
@@ -1171,6 +1271,32 @@ def export_checks(tmp: Path) -> None:
           "no up or down")
     check("Export Unrated" not in out and "Export Unrated" not in as_json.getvalue(),
           "a role with no rating is not in the export")
+    # Rows a hand or an older build could leave do not stop the export.
+    odd = tmp / "export-odd.sqlite"
+    conn = rc.get_db(odd)
+    role = put(conn, "Odd Role", "Odd Co")
+    for values in ((role, "", "up", None, "{not json", None, "junk", "[1, 2", "mystery"),
+                   (424242, ago(0), None, "dismissed", None, None, None, None, None),
+                   (role, ago(0), "down", None, '"rate"', "top", None, '{"rate": 7}', "top")):
+        conn.execute("INSERT INTO role_ratings (opportunity_id, rated_at, verdict, implied,"
+                     " wrong, belongs, note, gates, tier) VALUES (?,?,?,?,?,?,?,?,?)", values)
+    conn.commit()
+    conn.close()
+    odd_text, odd_json = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(odd_text):
+        odd_code = feedback_export.main(["--db", str(odd)])
+    with contextlib.redirect_stdout(odd_json):
+        odd_code_json = feedback_export.main(["--db", str(odd), "--json"])
+    odd_records = json.loads(odd_json.getvalue()) if odd_code_json == 0 else []
+    check(odd_code == 0 and odd_code_json == 0 and len(odd_records) == 3
+          and odd_records[0]["wrong"] == [] and odd_records[0]["snapshot"]["gates"] == {}
+          and odd_records[1]["role"] == {"id": 424242, "title": None, "company": None,
+                                         "place": None}
+          and "Untitled role (role 424242)" in odd_text.getvalue()
+          and "  Shown      mystery" in odd_text.getvalue(),
+          "a column that is not the JSON it should be, a tier it does not know and an "
+          "entry whose role is gone are printed as far as they can be read, and stop "
+          "nothing")
     missing = io.StringIO()
     with contextlib.redirect_stderr(missing):
         code_missing = feedback_export.main(["--db", str(tmp / "nowhere.sqlite")])
@@ -1195,6 +1321,8 @@ def wording_checks(tmp: Path) -> None:
     queue = page(db, view="unrated")
     script = jobs_page.JOBS_SCRIPT
     said = [words(unrated), words(rated), rr.STALE_NOTE, rr.UNSCORED_NOTE,
+            words(jobs_page.rating_saved_html(rr._entry({**ratings(db)[-1], "role_key": None}),
+                                              stands=False)),
             *rr.VERDICT_WORDS.values(), *rr.WRONG_WORDS.values(), *rr.BELONGS_WORDS.values(),
             *rr.NOTE_LABELS.values(), jobs_page.VIEW_WORDS["unrated"],
             "No open role is left to rate.", "No role left to rate here.",
@@ -1270,6 +1398,152 @@ def wording_checks(tmp: Path) -> None:
           "the ratings code writes to no table but its own, and deletes nothing")
 
 
+# ------------------------------------------------------------------ a rating is of one placing
+
+def placing_checks(tmp: Path) -> None:
+    db = tmp / "placing.sqlite"
+    conn = rc.get_db(db)
+    moved = put(conn, "Moved Role", "Mo Co")
+    steady = put(conn, "Steady Role", "St Co")
+    read_later = card(conn, "Read Later", "Rl Co", location="Leeds")
+    chain_a = card(conn, "Seen Again", "Sa Co", location="Guildford", tier="question",
+                   last_seen=ago(1))
+    chain_b = card(conn, "Seen Again", "Sa Co", location="Reading", tier="question",
+                   last_seen=ago(2), source_url="https://www.linkedin.com/jobs/view/7999999/")
+    conn.close()
+    with serving(db) as port:
+        for oid in (moved, steady, read_later, chain_a):
+            post(port, "/rate", {"id": oid, "verdict": "up", "note": "Fits.",
+                                 "shown": mark_of(fragment(port, oid).get("html", ""))})
+    first = ratings(db)
+    before = {oid: section(pane(db, oid).get("html", "")) for oid in (moved, steady, read_later)}
+    check(len(first) == 4 and not jobs_page.build_model(collect(db))["lists"]["unrated"]
+          and all("Was in" not in words(s) and 'class="rate-saved"' in s for s in before.values()),
+          "a rating stands for the placing it was made on: the role is off Not yet rated "
+          "and its pane shows the rating")
+
+    raw = sqlite3.connect(db)
+    # Radar sorts one role again: its Rate now fails and it drops a tier.
+    raw.execute("UPDATE opportunities SET tier = 'question', gate_rate = 0,"
+                " gate_rate_note = '£400/day is under the £700 floor', rate_band = 'below',"
+                " pay_min = 400, pay_max = 400 WHERE id = ?", (moved,))
+    # Another changes in words and figures only: the same tier, the same four states.
+    raw.execute("UPDATE opportunities SET cv_match = 84, gate_cv_note = '84% clears the 70%"
+                " pass mark', gate_sector_note = 'Class II infusion pumps', scored_at = ?"
+                " WHERE id = ?", (ago(0), steady))
+    # A third is read in full: Location and Rate leave Not read yet, the tier stays.
+    raw.execute("UPDATE opportunities SET score_basis = 'spec', tier = 'question',"
+                " gate_location = 0, gate_location_note = 'Leeds, five days on site',"
+                " location_stated = 1 WHERE id = ?", (read_later,))
+    # The chain's other advert is seen again, so its places are said in the other order.
+    raw.execute("UPDATE opportunities SET last_seen = ? WHERE id = ?", (ago(0), chain_b))
+    raw.commit()
+    raw.close()
+
+    model = jobs_page.build_model(collect(db))
+    listed = [o["id"] for o in model["lists"]["unrated"]]
+    after = {oid: section(pane(db, oid).get("html", "")) for oid in (moved, steady, read_later)}
+    chain_pane = pane(db, chain_a)
+    check(sorted(listed) == sorted([moved, read_later]) and model["totals"]["unrated"] == 2,
+          "a role Radar has scored or sorted again, so that its tier or a gate's state is "
+          "not the one he rated, is not yet rated again: the placing it shows has no "
+          f"rating ({listed})")
+    check("Was in Top prospects. Radar has scored or sorted it again since." in words(after[moved])
+          and "Was in One question away. Radar has scored or sorted it again since."
+          in words(after[read_later])
+          and words(after[moved]).index("Was in") < words(after[moved]).index("Why it suits you"),
+          "and its pane shows his rating as one of the placing it was made on, saying "
+          "first where the role was, never as a rating of the placing above it")
+    check("Was in" not in words(after[steady]) and steady not in listed
+          and "Was in" not in words(section(chain_pane.get("html", "")))
+          and chain_pane.get("id") not in listed and chain_a not in listed,
+          "a change of words, of the CV figure or of the order a chain's places are said "
+          "in is no new judgement: the rating still stands")
+    check(ratings(db) == first,
+          "none of which touches the entries on file")
+    check('data-rate-change' in after[moved] and 'data-rated="up"' in after[moved]
+          and '>Fits.</textarea>' in after[moved],
+          "Change still opens on the rating on file")
+
+    with serving(db) as port:
+        again = fragment(port, moved).get("html", "")
+        status, _got = post(port, "/rate", {"id": moved, "verdict": "down", "wrong": ["rate"],
+                                            "shown": mark_of(again)})
+        chain_html = fragment(port, chain_a).get("html", "")
+        chain_status, chain_got = post(port, "/rate", {
+            "id": chain_a, "verdict": "up", "shown": mark_of(chain_html)})
+    now = jobs_page.build_model(collect(db))
+    rated_again = section(pane(db, moved).get("html", ""))
+    check(status == 200 and moved not in [o["id"] for o in now["lists"]["unrated"]]
+          and "Was in" not in words(rated_again) and "Placed wrong" in words(rated_again)
+          and len([r for r in ratings(db) if r["opportunity_id"] == moved]) == 2,
+          "rating the placing it shows now takes it off the list again, and both "
+          "entries are on file")
+    check(chain_status == 200 and chain_got.get("ok") and mark_of(chain_html),
+          "and a role whose rating still stands can be rated again from its pane, "
+          "whichever advert of its chain is its face by then")
+
+    entry = rr._entry({**first[0], "role_key": None})
+    snap = rr.snapshot_of(entry)
+    broken = {**entry, "gates": {}}
+    other = {**snap, "gates": {**snap["gates"], "rate": {"state": rc.FAILS}}}
+    check(rr.stands(entry, snap) and not rr.stands(entry, {**snap, "tier": "reading"})
+          and not rr.stands(entry, other) and not rr.stands(broken, snap)
+          and not rr.stands({**entry, "gates": "junk"}, snap),
+          "stands compares the tier and the four gate states and nothing else, and an "
+          "entry whose gates cannot be read stands for nothing")
+
+
+# ------------------------------------------------------------------ the page script's wiring
+
+def script_checks(tmp: Path) -> None:
+    """What the rating control's script must keep doing. The script is not run
+    here: like the rest of the Jobs page's script it is driven in a browser by
+    hand, and these pin the lines that carry each behaviour."""
+    del tmp
+    script = jobs_page.JOBS_SCRIPT
+    post_fn = script[script.find("  function post(kind, id) {"):script.find("  function say(")]
+    check("if (kind === 'dismiss' || kind === 'apply') {" in post_fn
+          and "body.shown = shownBox.dataset.shown;" in post_fn
+          and "Number(shownBox.dataset.id) === id" in post_fn
+          and "body: JSON.stringify(body)" in post_fn,
+          "Dismiss and Mark applied send the mark of what the pane showed, and nothing "
+          "else is added to any other action")
+    save_fn = script[script.find("  function saveRating(form) {"):script.find("  // ---- clicks")]
+    stale = save_fn[save_fn.find("if (j && j.stale && here) {"):save_fn.find("say('Rating saved'")]
+    check("refreshQueue().catch(function () {})" in stale
+          and "return select(id, { push: false });" in stale
+          and "restoreRating(keep);" in stale and "function restoreRating(keep) {" in script
+          and "form.querySelector('textarea').value = keep.note;" in script
+          and "i.checked = keep.wrong.indexOf(i.value) >= 0;" in script
+          and "i.checked = i.value === keep.belongs;" in script,
+          "a save refused because the role changed draws the list and the pane again and "
+          "puts what he had entered back, with the form open")
+    check("if (btn.disabled) return;" in save_fn
+          and save_fn.count("settle();") == 2
+          and "say((j && j.note) || 'That did not save. Try again.', true);" in save_fn,
+          "Save cannot be pressed twice, and any other refusal leaves the form as he left it")
+    done = save_fn[save_fn.find("say('Rating saved'"):]
+    check("var read = here ? markRead(current) : Promise.resolve();" in done
+          and "read.then(function () { return refreshQueue(); })" in done
+          and "return post('read', info.id).then(function (j) {" in script,
+          "rating a role counts as reading it, through the page's own read, and the list "
+          "is drawn again in every view")
+    refresh = script[script.find("  function refreshQueue() {"):script.find("  // ---- a role opened")]
+    check("var left = document.querySelector('[data-unrated-count]');" in refresh
+          and "left.textContent = j.unrated;" in refresh,
+          "the Show menu's count of roles left to rate follows each time the list is drawn")
+    clear = script[script.find("  function clearNew(info) {"):script.find("  function markRead(info) {")]
+    check("if (!row && view === 'unrated') return;" in clear
+          and "if (row && !row.classList.contains('is-unread')) return;" in clear,
+          "a role that has left Not yet rated takes nothing off its band's new count")
+    check("var link = row ? row.querySelector('.r-link') : queue.querySelector('.r-link');" in script,
+          "on a phone Back to Jobs lands on the list's first role when the rated role's "
+          "row has gone")
+    check(script.count("toast.textContent = '';") >= 3,
+          "the last message makes way when a thumb or Change opens the forms")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Your rating checks")
     ap.add_argument("--db", help="accepted for suite symmetry, unused")
@@ -1278,7 +1552,7 @@ def main() -> int:
         tmp_path = Path(tmp)
         for part in (storage_checks, control_checks, save_checks, unknown_checks,
                      implied_checks, unrated_checks, snapshot_checks, export_checks,
-                     wording_checks):
+                     wording_checks, placing_checks, script_checks):
             try:
                 part(tmp_path)
             except Exception as err:  # noqa: BLE001  one section stopping is a failure

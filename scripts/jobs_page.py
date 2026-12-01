@@ -36,6 +36,7 @@ import add_role_page
 import add_role_page
 import hand_roles
 import page_frame
+import role_ratings as rr
 import tiers
 
 esc = bd.esc
@@ -165,7 +166,10 @@ def build_model(data: dict, now: str | None = None, loc: tuple = ()) -> dict:
     in the header stay those of every role. Not yet rated is the open roles
     the owner has no rating of his own on (data["ratings"], role_ratings.load),
     under the same tiers and in the same order. A role with no rating is
-    unrated, and so is every role before the ratings table exists.
+    unrated, and so is every role before the ratings table exists. A rating is
+    of one placing: a role Radar has scored or sorted again since, so that its
+    tier or a gate's state is no longer the one he rated, is unrated again
+    (role_ratings.stands).
     """
     now = now or radar_common.now_iso()
     read_keys = data.get("read_keys")
@@ -210,9 +214,13 @@ def build_model(data: dict, now: str | None = None, loc: tuple = ()) -> dict:
         reason = o.get("filter_reason") or "filtered"
         filtered_reasons[reason] = filtered_reasons.get(reason, 0) + 1
     loc = tuple(loc or ())
-    rated = data.get("ratings") or {}
-    unrated_all = {t: [o for o in tiers[t] if role_key(o) not in rated]
-                   for t in OPEN_TIERS}
+    ratings = data.get("ratings") or {}
+
+    def rated(o) -> bool:
+        entry = ratings.get(role_key(o))
+        return entry is not None and rr.stands(entry, rr.snapshot(o))
+
+    unrated_all = {t: [o for o in tiers[t] if not rated(o)] for t in OPEN_TIERS}
     all_lists = {
         "open": tiers["top"] + tiers["question"] + tiers["reading"],
         "unrated": [o for t in OPEN_TIERS for o in unrated_all[t]],
@@ -686,11 +694,10 @@ def queue_inner_html(model: dict, view: str, current_key: str | None,
             drawn += 1
             band = (f"{len(faces)} of {of[tier]}" if loc and len(faces) != of[tier]
                     else len(faces))
-            fold, lazy, body = "open", False, rows(faces, view)
-            if tier == "reading":
-                show = reading_open or any(role_key(o) == current_key for o in faces)
-                if not show:
-                    fold, lazy, body = "closed", True, ""
+            show = (tier != "reading" or reading_open
+                    or any(role_key(o) == current_key for o in faces))
+            fold, lazy, body = (("open", False, rows(faces, view)) if show
+                                else ("closed", True, ""))
             out.append(group_html(tier, GROUP_WORDS[tier], band,
                                   sum(o["_unread"] for o in faces), body,
                                   fold=fold, lazy=lazy))
@@ -1258,16 +1265,21 @@ def _rate_pills(name: str, choices, chosen) -> str:
         for key, word in choices)
 
 
-def rating_saved_html(entry: dict) -> str:
+def rating_saved_html(entry: dict, stands: bool = True) -> str:
     """His rating once saved: the thumb and its words, the date, what he marked
-    wrong and where he said it belongs for a placed wrong, and his words."""
-    import role_ratings as rr
+    wrong and where he said it belongs for a placed wrong, and his words. A
+    rating of an earlier placing, one Radar has scored or sorted the role out
+    of since, says first where the role was, so it is never read as a rating
+    of the placing above it."""
     verdict = entry["verdict"]
     head = (f'<p class="rate-verdict">{_line_icon(THUMBS[verdict], 18)}'
             + page_frame.divided([esc(rr.VERDICT_WORDS[verdict]),
                                   f'<span class="rate-when">{esc(_day(entry["rated_at"]))}</span>'])
             + '</p>')
     facts = []
+    if not stands:
+        facts.append(("Was in", esc(f"{GROUP_WORDS.get(entry.get('tier'), 'No tier')}. "
+                                    "Radar has scored or sorted it again since.")))
     if verdict == rr.DOWN:
         wrong = [rr.WRONG_WORDS[w] for w in entry.get("wrong") or [] if w in rr.WRONG_WORDS]
         if wrong:
@@ -1291,12 +1303,14 @@ def rating_section(o: dict, entry: dict | None) -> str:
     The section carries the role's id and the mark of what the pane shows
     (role_ratings.mark of the snapshot), which a save sends back, so what is
     kept is what he rated. Changing a rating starts from the one on file: its
-    form is filled in as he left it. Nothing here changes the role.
+    form is filled in as he left it. A rating made before Radar scored or
+    sorted the role again is shown as one of the placing it was made on
+    (role_ratings.stands). Nothing here changes the role.
     """
     if not o.get("tier"):
         return ""
-    import role_ratings as rr
     oid = int(o["id"])
+    snap = rr.snapshot(o)
     was = entry["verdict"] if entry else None
     note = {v: (entry.get("note") or "") if was == v else "" for v in (rr.UP, rr.DOWN)}
     wrong = set(entry.get("wrong") or []) if was == rr.DOWN else set()
@@ -1329,10 +1343,10 @@ def rating_section(o: dict, entry: dict | None) -> str:
             f'{thumb(rr.UP)}{thumb(rr.DOWN)}</div>{up}{down}</div>')
     saved = ""
     if entry:
-        saved = (f'<div class="rate-saved">{rating_saved_html(entry)}'
+        saved = (f'<div class="rate-saved">{rating_saved_html(entry, rr.stands(entry, snap))}'
                  '<button type="button" class="btn btn-secondary" data-rate-change '
                  'aria-expanded="false" aria-controls="rate-edit">Change</button></div>')
-    body = (f'<div class="rate-box" data-id="{oid}" data-shown="{esc(rr.mark(rr.snapshot(o)))}"'
+    body = (f'<div class="rate-box" data-id="{oid}" data-shown="{esc(rr.mark(snap))}"'
             f'{" data-rated=" + chr(34) + esc(was) + chr(34) if was else ""}>{saved}{edit}</div>')
     return pane_section("rating", "Your rating", body, "thumb-up", cls="rating")
 
@@ -1622,7 +1636,9 @@ def role_payload(data: dict, model: dict, item_id: int, view: str) -> dict | Non
 def queue_payload(model: dict, view: str, current_key: str | None,
                   reading_open: bool) -> dict:
     return {"html": queue_inner_html(model, view, current_key, reading_open),
-            "stamp": model["stamp"], "new": model["new"]}
+            "stamp": model["stamp"], "new": model["new"],
+            # How many open roles are left to rate, for the Show menu.
+            "unrated": model["totals"]["unrated"]}
 
 
 def reading_payload(model: dict, current_key: str | None, view: str = "open") -> dict:
@@ -1644,7 +1660,8 @@ def show_menu_html(model: dict, view: str) -> str:
         f'<li><a href="/jobs{view_query(v, model["loc"])}"'
         f'{" aria-current=" + chr(34) + "page" + chr(34) if v == view else ""}>'
         f'{VIEW_WORDS[v]} <span class="chip-count"'
-        f'{" data-applied-count" if v == "applied" else ""}>{counts[v]}</span></a></li>'
+        f'{" data-applied-count" if v == "applied" else ""}'
+        f'{" data-unrated-count" if v == "unrated" else ""}>{counts[v]}</span></a></li>'
         for v in VIEWS)
     return ('<div class="show-menu">'
             '<button type="button" class="chip chip-facet'
@@ -2183,8 +2200,15 @@ JOBS_SCRIPT = """
     });
   }
   function post(kind, id) {
+    var body = { id: id };
+    // Dismiss and Mark applied say what the pane showed, so the entry each
+    // leaves beside the role is of the placing that was on screen.
+    if (kind === 'dismiss' || kind === 'apply') {
+      var shownBox = role.querySelector('.rate-box');
+      if (shownBox && Number(shownBox.dataset.id) === id) body.shown = shownBox.dataset.shown;
+    }
     return fetch('/' + kind, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-                               body: JSON.stringify({ id: id }), keepalive: kind === 'read' })
+                               body: JSON.stringify(body), keepalive: kind === 'read' })
       .then(function (r) { return r.json().catch(function () {
         return { ok: false, note: 'No usable answer came back, so that may not have saved. Reload to check.' };
       }); });
@@ -2286,6 +2310,8 @@ JOBS_SCRIPT = """
       queue.innerHTML = j.html;
       applyFolds();
       queue.scrollTop = top;
+      var left = document.querySelector('[data-unrated-count]');
+      if (left && typeof j.unrated === 'number') left.textContent = j.unrated;
       stamp = j.stamp;
       arrivals.hidden = true;
       if (current) markCurrent(current.key, false);
@@ -2295,6 +2321,10 @@ JOBS_SCRIPT = """
   // ---- a role opened counts as read after a moment on screen
   function clearNew(info) {
     var row = rowFor(info.key);
+    // A band counts its own rows. A role that has left Not yet rated has no
+    // row there, and a row drawn again as read was counted off by the server.
+    if (!row && view === 'unrated') return;
+    if (row && !row.classList.contains('is-unread')) return;
     if (row) {
       row.classList.remove('is-unread');
       var n = row.querySelector('.r-new');
@@ -2308,9 +2338,9 @@ JOBS_SCRIPT = """
     }
   }
   function markRead(info) {
-    if (!info || !info.unread || info.reading) return;
+    if (!info || !info.unread || info.reading) return Promise.resolve();
     info.reading = true;
-    post('read', info.id).then(function (j) {
+    return post('read', info.id).then(function (j) {
       info.reading = false;
       if (j && j.ok) { info.unread = false; clearNew(info); }
     }, function () { info.reading = false; });
@@ -2387,7 +2417,8 @@ JOBS_SCRIPT = """
     if (narrow.matches) {
       window.scrollTo(0, listScroll);
       var row = was ? rowFor(was.key) : null;
-      var link = row ? row.querySelector('.r-link') : null;
+      // A role rated in Not yet rated has no row to go back to.
+      var link = row ? row.querySelector('.r-link') : queue.querySelector('.r-link');
       if (link) link.focus({ preventScroll: true });
     } else {
       autoOpen();
@@ -2603,6 +2634,26 @@ JOBS_SCRIPT = """
     e.preventDefault();
     saveRating(form);
   });
+  function restoreRating(keep) {
+    // What he had entered goes back into the pane drawn again, its form open.
+    var box = role.querySelector('.rate-box');
+    var form = box ? document.getElementById('rate-' + keep.verdict) : null;
+    if (!form) return;
+    var change = box.querySelector('[data-rate-change]');
+    document.getElementById('rate-edit').hidden = false;
+    if (change) change.setAttribute('aria-expanded', 'true');
+    openRating(box, keep.verdict);
+    form.querySelectorAll('input[name="wrong"]').forEach(function (i) {
+      i.checked = keep.wrong.indexOf(i.value) >= 0;
+    });
+    form.querySelectorAll('input[name="belongs"]').forEach(function (i) {
+      i.checked = i.value === keep.belongs;
+    });
+    form.querySelector('textarea').value = keep.note;
+    box.closest('.rating').scrollIntoView({ block: 'nearest' });
+    var thumb = box.querySelector('[data-rate="' + keep.verdict + '"]');
+    if (thumb) thumb.focus({ preventScroll: true });
+  }
   function saveRating(form) {
     var box = form.closest('.rate-box');
     var id = Number(box.dataset.id);
@@ -2618,13 +2669,15 @@ JOBS_SCRIPT = """
       return;
     }
     var btn = form.querySelector('[type="submit"]');
+    if (btn.disabled) return;
     btn.disabled = true;
     btn.setAttribute('aria-busy', 'true');
     function settle() { btn.disabled = false; btn.removeAttribute('aria-busy'); }
+    var keep = { verdict: verdict, wrong: wrong, belongs: belongs ? belongs.value : null,
+                 note: form.querySelector('textarea').value };
     fetch('/rate', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-                     body: JSON.stringify({ id: id, verdict: verdict, wrong: wrong,
-                                            belongs: belongs ? belongs.value : null,
-                                            note: form.querySelector('textarea').value,
+                     body: JSON.stringify({ id: id, verdict: keep.verdict, wrong: keep.wrong,
+                                            belongs: keep.belongs, note: keep.note,
                                             shown: box.dataset.shown }) })
       .then(function (r) { return r.json().catch(function () {
         return { ok: false, note: 'No usable answer came back, so that may not have saved. Reload to check.' };
@@ -2634,9 +2687,14 @@ JOBS_SCRIPT = """
         var here = current && current.id === id;
         if (!j || j.ok === false) {
           say((j && j.note) || 'That did not save. Try again.', true);
-          // Radar has scored the role again since the pane was drawn, so the
-          // pane is drawn again as the role stands now.
-          if (j && j.stale && here) select(id, { push: false });
+          // What Radar shows for the role changed after the pane was drawn.
+          // The list and the pane are drawn again as it stands now, and what
+          // he had entered goes back into the form, for him to save or not.
+          if (j && j.stale && here) {
+            refreshQueue().catch(function () {})
+              .then(function () { return select(id, { push: false }); })
+              .then(function () { if (current && current.id === id) restoreRating(keep); });
+          }
           return;
         }
         say('Rating saved' + (here && current.title ? ': ' + current.title : '') + '.');
@@ -2646,8 +2704,11 @@ JOBS_SCRIPT = """
           var change = role.querySelector('[data-rate-change]');
           if (change) change.focus({ preventScroll: true });
         }
-        // In Not yet rated the role leaves the list, and the pane stays on it.
-        if (view === 'unrated') refreshQueue();
+        // Rating a role is reading it, as every action on it is. Then the
+        // list is drawn again: in Not yet rated the role leaves it while the
+        // pane stays on it, and the Show menu's count of roles left follows.
+        var read = here ? markRead(current) : Promise.resolve();
+        read.then(function () { return refreshQueue(); }).catch(function () {});
       }, function () {
         settle();
         say('No usable answer came back, so that may not have saved. Reload to check.', true);
@@ -2660,7 +2721,8 @@ JOBS_SCRIPT = """
     var a = e.target.closest('a');
     var rateBtn = e.target.closest('[data-rate]');
     if (rateBtn && role.contains(rateBtn)) {
-      // The thumb pressed again closes its form.
+      // The thumb pressed again closes its form. The last message makes way.
+      toast.textContent = '';
       openRating(rateBtn.closest('.rate-box'),
                  rateBtn.getAttribute('aria-expanded') === 'true' ? null : rateBtn.dataset.rate);
       return;
@@ -2670,6 +2732,7 @@ JOBS_SCRIPT = """
       // Change opens the two thumbs again, on the rating on file.
       var rateBox = changeBtn.closest('.rate-box');
       var opening = changeBtn.getAttribute('aria-expanded') !== 'true';
+      toast.textContent = '';
       changeBtn.setAttribute('aria-expanded', String(opening));
       document.getElementById('rate-edit').hidden = !opening;
       openRating(rateBox, opening ? rateBox.dataset.rated : null);

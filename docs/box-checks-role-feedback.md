@@ -16,7 +16,9 @@ first (`docs/box-checks-read-advert-first.md`), then this.
 - Mark applied and Dismiss each leave an implied row in the same table, in
   the same transaction as their stamp. They do and ask what they did before.
   Their undos mark the row undone.
-- The Show menu on Jobs has Not yet rated.
+- The Show menu on Jobs has Not yet rated. A role Radar scores or sorts again
+  after you rated it comes back to that list, and its pane says where the role
+  was when you rated it.
 - `scripts/feedback_export.py` prints every rating. It opens the database
   read only.
 - One new table and one new route, POST /rate. No new column, no preference
