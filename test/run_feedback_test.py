@@ -1513,7 +1513,8 @@ def script_checks(tmp: Path) -> None:
     stale = save_fn[save_fn.find("if (j && j.stale && here) {"):save_fn.find("say('Rating saved'")]
     check("refreshQueue().catch(function () {})" in stale
           and "return select(id, { push: false });" in stale
-          and "restoreRating(keep);" in stale and "function restoreRating(keep) {" in script
+          and "if (current && current.key === key) restoreRating(keep);" in stale
+          and "function restoreRating(keep) {" in script
           and "form.querySelector('textarea').value = keep.note;" in script
           and "i.checked = keep.wrong.indexOf(i.value) >= 0;" in script
           and "i.checked = i.value === keep.belongs;" in script,

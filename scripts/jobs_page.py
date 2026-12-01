@@ -2685,15 +2685,18 @@ JOBS_SCRIPT = """
       .then(function (j) {
         settle();
         var here = current && current.id === id;
+        var key = here ? current.key : null;
         if (!j || j.ok === false) {
           say((j && j.note) || 'That did not save. Try again.', true);
           // What Radar shows for the role changed after the pane was drawn.
           // The list and the pane are drawn again as it stands now, and what
           // he had entered goes back into the form, for him to save or not.
+          // The role is known by its key: another advert of its chain may be
+          // the one the pane draws by then.
           if (j && j.stale && here) {
             refreshQueue().catch(function () {})
               .then(function () { return select(id, { push: false }); })
-              .then(function () { if (current && current.id === id) restoreRating(keep); });
+              .then(function () { if (current && current.key === key) restoreRating(keep); });
           }
           return;
         }

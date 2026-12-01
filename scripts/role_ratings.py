@@ -270,8 +270,9 @@ def save(conn, item_id: int, rating: dict, now: str | None = None,
     sent is not the mark of what Radar shows now: the role was scored or
     sorted again after the pane was drawn, or another advert of its chain was
     seen and its places are said in another order, and what he rated is no
-    longer there to keep. Nothing but role_ratings is written. On success the result
-    carries the entry and the face, for the pane's section to be drawn again.
+    longer there to keep. Nothing but role_ratings is written. On success the
+    result carries the entry and the face, for the pane's section to be drawn
+    again.
     """
     state = shown(conn, item_id, config)
     if state is None:
