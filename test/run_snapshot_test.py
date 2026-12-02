@@ -14,9 +14,9 @@ which pages it changed and which it left alone.
                                                  what changed
 
 How a page is drawn. One database, test/snapshot_radar.sqlite, is built fresh
-on every run from the five invented samples (seed_jobs_sample,
-seed_watchlist_sample, seed_insights_sample, seed_experience_sample and
-seed_hand_sample), at one fixed clock, FROZEN
+on every run from the six invented samples (seed_jobs_sample,
+seed_watchlist_sample, seed_insights_sample, seed_experience_sample,
+seed_hand_sample and seed_freelance_sample), at one fixed clock, FROZEN
 below, 13 Nov 2026 09:14 UTC. The real server (serve_dashboard.Handler) runs on
 a loopback port and every view is fetched through it with a GET, so the
 routing, the 200 and the content type are part of what is checked. RADAR_MOCK
@@ -175,6 +175,7 @@ import score_item  # noqa: E402
 import watchlist  # noqa: E402,F401
 import watchlist_page  # noqa: E402,F401
 import seed_experience_sample  # noqa: E402
+import seed_freelance_sample  # noqa: E402
 import seed_hand_sample  # noqa: E402
 import seed_insights_sample  # noqa: E402
 import seed_jobs_sample  # noqa: E402
@@ -340,6 +341,12 @@ def build_db() -> dict:
     finally:
         conn.close()
     ids["rated"] = ids["Q2"]
+    # The Freelance lane, last, so that no row above changes its id: invented
+    # Upwork alerts stored through the real path, one in each of the tab's
+    # groups, one closed by its fourteen days and one that was not read.
+    lane = seed_freelance_sample.seed(DB, FROZEN)
+    for key, row_id in lane.items():
+        ids[f"fl_{key}"] = row_id
     return ids
 
 
@@ -368,6 +375,11 @@ def views(ids: dict) -> list[tuple[str, str]]:
         ("role-hand-upwork", f"/jobs/{ids['hand_upwork']}"),
         ("role-hand-fixed", f"/jobs/{ids['hand_fixed']}"),
         ("prepare-hand", f"/prepare/{ids['hand_upwork']}"),
+        ("jobs-freelance", "/jobs?tab=freelance"),
+        ("freelance-new", f"/jobs/{ids['fl_new']}?tab=freelance"),
+        ("freelance-applied", f"/jobs/{ids['fl_applied']}?tab=freelance"),
+        ("freelance-closed", f"/jobs/{ids['fl_expired']}?tab=freelance"),
+        ("freelance-unread", f"/jobs/{ids['fl_unread']}?tab=freelance"),
         ("insights", "/insights"),
         ("insights-sources", "/insights/sources"),
         ("watchlist", "/watchlist"),

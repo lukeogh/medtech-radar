@@ -466,6 +466,8 @@ BOARD_SCRIPT = """
       .then(function (j) {
         board.innerHTML = j.html;
         document.querySelectorAll('[data-applied-count]').forEach(function (c) { c.textContent = j.open; });
+        var tab = document.querySelector('[data-tab-count="roles"]');
+        if (tab && typeof j.roles === 'number') tab.textContent = j.roles;
         setupPicker();
         if (focusId) {
           var el = itemEl(focusId);

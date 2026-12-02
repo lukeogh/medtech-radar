@@ -19,6 +19,13 @@ Contract (build conventions, Workstream 1):
   costs at most three attempts. A successful extraction clears the count.
 - Flags. --mock forces RADAR_MOCK (deterministic mocks from test/mocks.py).
   --db PATH points at a throwaway database for test isolation.
+- Upwork mail takes none of that path (freelance.py, 2 Dec). An Upwork job
+  alert is read in code and kept in the Freelance lane, with no extractor
+  call, no score, no company and no signal, and any other Upwork mail is
+  logged and left. Either way the email is done: the object has processed,
+  new and duplicates as ever, and "freelance" with what the mail was. An
+  alert that cannot be kept is counted as an extraction that fails is, with
+  extract_failed, attempts and give_up, so it too costs at most three tries.
 
 Idempotent. Re-running the same email adds nothing and scores nothing.
 """
@@ -29,6 +36,7 @@ import argparse
 import base64
 import json
 import os
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -38,6 +46,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import auto_read
 import enrich_company
+import freelance
 import radar_common
 import score_item
 import tripwire
@@ -355,6 +364,90 @@ def insert_opportunity(conn, h: str, now: str, source: str, opp: dict,
     return cur.lastrowid
 
 
+def freelance_email(email: dict, kind: str, args, config: dict,
+                    stopped: Exception | None = None) -> int:
+    """One piece of Upwork mail, start to finish. No model is called.
+
+    An alert's jobs are stored in the Freelance lane under the write lock,
+    one row a job, a job already held seen again. Other Upwork mail, a
+    digest, membership or a message, stores nothing. Each is one row in runs
+    under the inbox, because the inbox did run, with no items counted: the
+    counts of roles seen and new are of roles, and these are not roles. The
+    note says what the mail was and what was kept.
+
+    An alert that cannot be kept is counted the way an email whose extraction
+    fails is: the answer carries extract_failed, the attempts so far and
+    give_up at three, so the workflow leaves it for another try and then
+    shelves it under radar-failed, and it never comes round for ever. Keeping
+    one clears its count. A database that is busy is not counted: the run
+    stops, as it does for any email, and the email is tried again.
+
+    stopped is what the recogniser raised, where it could not tell whose the
+    mail is. Such mail is counted the same way and never sent on to be
+    scored, because it may be Upwork's.
+    """
+    conn = radar_common.get_db(Path(args.db).resolve() if args.db else None)
+    mode = "mock" if radar_common.mock_mode_active() else "live"
+    subject = " ".join(freelance.clean(email.get("subject")).split())[:120]
+    attempts_key = radar_common.url_hash("radar-email://" + freelance.email_key(email))
+    result = {"jobs": 0, "new": 0, "duplicates": 0, "faults": 0, "items": []}
+    failed, attempts = "", 0
+    try:
+        # The Freelance lines, read here so that a missing one is said in this
+        # run's record. Nothing below sorts on them: a row's group is worked
+        # out when a page is drawn.
+        radar_common.read_freelance_prefs(config)
+        try:
+            radar_common.begin_write(conn)
+            if stopped is not None:
+                raise stopped
+            if kind == "alert":
+                result = freelance.ingest(conn, email, radar_common.now_iso(), config)
+                note = result["note"]
+            else:
+                held = len(set(freelance.job_links(freelance.body_text(email))))
+                note = ("upwork mail, not a job alert, nothing kept"
+                        + (f", {held} job link{'' if held == 1 else 's'} in it" if held else "")
+                        + f": {subject}")
+            conn.execute("DELETE FROM email_attempts WHERE email_hash = ?", (attempts_key,))
+            conn.commit()
+        except sqlite3.OperationalError:
+            raise
+        except Exception as err:  # noqa: BLE001  counted, then shelved at three
+            conn.rollback()
+            failed = f"{type(err).__name__}: {err}"[:200]
+            result = {"jobs": 0, "new": 0, "duplicates": 0, "faults": 0, "items": []}
+            radar_common.begin_write(conn)
+            conn.execute(
+                "INSERT INTO email_attempts (email_hash, attempts, last_attempt,"
+                " subject) VALUES (?, 1, ?, ?)"
+                " ON CONFLICT(email_hash) DO UPDATE SET"
+                " attempts = attempts + 1, last_attempt = excluded.last_attempt",
+                (attempts_key, radar_common.now_iso(), subject))
+            attempts = conn.execute(
+                "SELECT attempts FROM email_attempts WHERE email_hash = ?",
+                (attempts_key,)).fetchone()["attempts"]
+            conn.commit()
+            what = ("mail the Freelance recogniser stopped on" if stopped is not None
+                    else "upwork mail not kept")
+            note = f"{what}, attempt {attempts} ({type(err).__name__}): {subject}"
+        if radar_common.freelance_fell_back():
+            note += ", Freelance line missing or unreadable"
+        radar_common.log_run(conn, "inbox", mode=mode, items_in=0, items_new=0,
+                             note=note[:400])
+    finally:
+        conn.close()
+    out = {"processed": result["jobs"], "new": result["new"],
+           "duplicates": result["duplicates"], "revived": 0,
+           "items": result["items"],
+           "freelance": {"kind": kind, "faults": result["faults"]}}
+    if failed:
+        out.update({"extract_failed": True, "note": failed, "attempts": attempts,
+                    "give_up": attempts >= 3})
+    print(json.dumps(out))
+    return 0
+
+
 def main(argv=None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -372,6 +465,26 @@ def main(argv=None) -> int:
         os.environ["RADAR_MOCK"] = "1"
     radar_common.load_env()
     config = radar_common.load_config()
+
+    # utf-8-sig and lstrip cope with a BOM from Windows shells and editors.
+    raw = (base64.b64decode(args.b64).decode("utf-8-sig") if args.b64
+           else sys.stdin.read())
+    email = json.loads(raw.lstrip("\ufeff"))
+
+    # Upwork mail is not a role's (the Freelance lane). It is told apart by
+    # what it is before anything is checked or spent, so an alert is kept
+    # whatever state the CV, the floors or the API key are in.
+    stopped = None
+    try:
+        kind = freelance.recognise(email)
+    except Exception as err:  # noqa: BLE001  see freelance_email
+        # Every email passes the recogniser. One it stops on is not sent on
+        # to be scored, since it may be Upwork's: it is counted as an email
+        # that failed, tried three times and then shelved.
+        kind, stopped = "unknown", err
+    if kind:
+        return freelance_email(email, kind, args, config, stopped)
+
     # Refuse to run a live pipeline that would score against the fixture CV.
     # This fires before the extraction call, so no tokens are spent either.
     score_item.assert_profile_ready(config)
@@ -385,11 +498,6 @@ def main(argv=None) -> int:
     # Every stored score is stamped with the CV version that shaped it, so
     # a score that predates a CV change is obvious at a glance.
     cv_version = score_item.get_cv_version(config)
-
-    # utf-8-sig and lstrip cope with a BOM from Windows shells and editors.
-    raw = (base64.b64decode(args.b64).decode("utf-8-sig") if args.b64
-           else sys.stdin.read())
-    email = json.loads(raw.lstrip("\ufeff"))
 
     conn = radar_common.get_db(Path(args.db).resolve() if args.db else None)
     extract_fn, score_fn = score_item.get_mock_fns()

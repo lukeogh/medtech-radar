@@ -205,10 +205,16 @@ GUARD = Guard()
 
 # ------------------------------------------------------- what a row holds
 
+FREELANCE_NOTE = ("This is a Freelance alert from Upwork. Radar does not read "
+                  "or score those. Open it on Upwork from the Freelance tab on Jobs.")
+
+
 def is_open(row: dict) -> bool:
-    """Not acknowledged, closed, dismissed or expired. Applied is judged apart."""
-    return not any(row.get(col) for col in
-                   ("acknowledged_at", "closed_at", "dismissed_at", "expired_at"))
+    """Not acknowledged, closed, dismissed or expired. Applied is judged apart.
+    A Freelance alert is never open to anything here."""
+    return not rc.in_lane(row) and not any(
+        row.get(col) for col in
+        ("acknowledged_at", "closed_at", "dismissed_at", "expired_at"))
 
 
 def load_working(row: dict) -> dict | None:
@@ -391,8 +397,10 @@ def _fresh_open_row(conn, item_id: int):
     statement carries the applied condition, so an applied role is never
     returned however it got there.
     """
+    # A Freelance alert is never a row Prepare application writes to.
     raw = conn.execute("SELECT * FROM opportunities WHERE id = ? AND "
-                       + rc.NOT_APPLIED_SQL, (item_id,)).fetchone()
+                       + rc.NOT_APPLIED_SQL + " AND " + rc.NOT_LANE_SQL,
+                       (item_id,)).fetchone()
     if raw is None:
         return None, ("applied" if rc.role_is_applied(conn, item_id)
                       else "gone")
@@ -846,6 +854,12 @@ def _prepare_locked(conn, item_id: int, out: dict, config: dict | None,
     if raw is None:
         return {"ok": False, "note": f"no opportunity {item_id}"}
     row = dict(raw)
+    if rc.in_lane(row):
+        # A Freelance alert. Nothing is fetched from Upwork and nothing is
+        # scored, by the button or by the reader.
+        out["outcome"] = "freelance"
+        _notice(out, "info", FREELANCE_NOTE)
+        return out
     if not by_reader and _reader_has_it(row):
         out["outcome"] = "busy"
         _notice(out, "info", "Radar is reading this advert by itself just now. "
@@ -970,6 +984,9 @@ def _with_copy_lock(item_id: int, db_path, work, row_lock: bool = False) -> dict
         probe.close()
     if raw is None:
         return {"ok": False, "note": f"no opportunity {item_id}"}
+    if rc.in_lane(raw):
+        # A Freelance alert has no CV to tailor: no copy is made, saved or scored.
+        return {"ok": False, "note": FREELANCE_NOTE}
     copy_lock = GUARD.lock_for(("cv", tailored_cv.role_ref(raw)))
     click_lock = GUARD.lock_for(item_id) if row_lock else None
     if not copy_lock.acquire(timeout=LOCK_WAIT_SECONDS):

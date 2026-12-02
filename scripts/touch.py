@@ -205,7 +205,8 @@ def cmd_mark(args, conn) -> int:
     def flip_opportunity(where: str, params: tuple) -> None:
         rows = conn.execute(
             f"SELECT id, company, title, acknowledged_at FROM opportunities"
-            f" WHERE {where}", params).fetchall()
+            # A Freelance alert is not a company's role and is never marked here.
+            f" WHERE ({where}) AND {radar_common.NOT_LANE_SQL}", params).fetchall()
         for r in rows:
             if r["acknowledged_at"]:
                 changed.append(f"opportunity {r['id']}. {r['company']}. "

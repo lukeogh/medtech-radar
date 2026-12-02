@@ -91,6 +91,8 @@ def main(argv=None) -> int:
         " WHERE rate_band IS NULL AND acknowledged_at IS NULL"
         " AND status NOT IN ('actioned','dead')"
         " AND " + radar_common.NOT_APPLIED_SQL +
+        # A Freelance alert has no rate band and is never sent to a model.
+        " AND " + radar_common.NOT_LANE_SQL +
         " ORDER BY first_seen DESC LIMIT ?", (args.cap,)).fetchall()
 
     prompt = (radar_common.REPO_ROOT / "prompts" / "pay-extractor.md"
@@ -124,7 +126,8 @@ def main(argv=None) -> int:
         cur = conn.execute(
             "UPDATE opportunities SET pay_currency = ?, pay_period = ?,"
             " pay_min = ?, pay_max = ?, day_rate = ?, rate_band = ?"
-            " WHERE id = ? AND " + radar_common.NOT_APPLIED_SQL,
+            " WHERE id = ? AND " + radar_common.NOT_APPLIED_SQL
+            + " AND " + radar_common.NOT_LANE_SQL,
             (pay["pay_currency"], pay["pay_period"], pay["pay_min"],
              pay["pay_max"], pay["day_rate"], pay["rate_band"], row["id"]))
         # Commit per row, never holding the write lock across the next
@@ -146,7 +149,7 @@ def main(argv=None) -> int:
     remaining = conn.execute(
         "SELECT COUNT(*) FROM opportunities WHERE rate_band IS NULL"
         " AND acknowledged_at IS NULL AND status NOT IN ('actioned','dead')"
-        " AND " + radar_common.NOT_APPLIED_SQL
+        " AND " + radar_common.NOT_APPLIED_SQL + " AND " + radar_common.NOT_LANE_SQL
     ).fetchone()[0]
     conn.close()
 

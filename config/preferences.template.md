@@ -63,6 +63,15 @@ auto_read_daily_cap reads, and the rest wait for the next run.
 london_office_days_max: 3
 auto_read_daily_cap: 50
 
+## Freelance.
+
+Two machine-readable lines, read by the Freelance tab on Jobs and by nothing
+that scores. The keywords say which Upwork job alerts are New, and the number
+is the days an alert waits with no action before it closes.
+
+freelance_keywords: medical device, medtech, 62304, 13485, 14971, IVD, IVDR, MDR, FDA, 510(k), SaMD, QMS, design controls, 81001
+freelance_expire_days: 14
+
 ## Title and keywords.
 
 Lines the dashboard's scoring panel manages in place. The scorer reads

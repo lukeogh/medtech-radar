@@ -322,6 +322,27 @@ _MIGRATIONS = (
     ("opportunities", "auto_read", "TEXT"),
     ("opportunities", "auto_read_at", "TEXT"),
     ("opportunities", "auto_read_note", "TEXT"),
+    # The Freelance lane (owner's brief, 2 Dec; freelance.py). An Upwork job
+    # alert that arrives by email is kept as a row of its own kind: lane is
+    # freelance on it and NULL on every other row, which is what tells the two
+    # apart, and every statement that walks the roles leaves a row with a lane
+    # out (NOT_LANE_SQL below). The rest say what the alert said, and are NULL
+    # on every row that is not one: the Upwork job id from its link, when the
+    # alert arrived, the description snippet as written and as clipped, the
+    # skill tags shown as a JSON list, the client facts shown as a JSON object
+    # (payment_verified, rating, spend, country), and why an alert could not be
+    # read where one could not. freelance_acted_at is the last time the owner
+    # acted on the row, which the two clocks that close a row count from. All
+    # set in code, never by a model, and no column that was here before
+    # changes its meaning.
+    ("opportunities", "lane", "TEXT"),
+    ("opportunities", "freelance_job_id", "TEXT"),
+    ("opportunities", "freelance_alert_at", "TEXT"),
+    ("opportunities", "freelance_snippet", "TEXT"),
+    ("opportunities", "freelance_skills", "TEXT"),
+    ("opportunities", "freelance_client", "TEXT"),
+    ("opportunities", "freelance_fault", "TEXT"),
+    ("opportunities", "freelance_acted_at", "TEXT"),
 )
 
 # What the score record says about a row scored before the record existed.
@@ -546,6 +567,29 @@ APPLIED_SQL = (
     " (SELECT role_key FROM opportunities"
     " WHERE applied_at IS NOT NULL AND role_key IS NOT NULL)))")
 NOT_APPLIED_SQL = "NOT " + APPLIED_SQL
+
+
+# The Freelance lane (freelance.py). A row with a lane is not a role: nothing
+# that scores, fetches, tiers, expires, digests or pushes touches it, and no
+# figure that counts roles counts it. Every statement that walks the roles
+# adds NOT_LANE_SQL to its WHERE, as it adds NOT_APPLIED_SQL, and a page that
+# reads on a read-only connection, which may open a database no writer has
+# migrated yet, asks not_lane_sql for it.
+LANE_FREELANCE = "freelance"
+NOT_LANE_SQL = "lane IS NULL"
+
+
+def not_lane_sql(conn) -> str:
+    """NOT_LANE_SQL for a connection that may read a database from before the
+    lane's columns: the condition where the column is there, and one that is
+    always true where it is not, because no row of such a file has a lane."""
+    have = {r[1] for r in conn.execute("PRAGMA table_info(opportunities)")}
+    return NOT_LANE_SQL if "lane" in have else "1 = 1"
+
+
+def in_lane(row) -> bool:
+    """Is this row in a lane, a Freelance alert, and so not a role."""
+    return bool(_row_field(row, "lane"))
 
 
 def mark_read(conn, opportunity_id: int, key=None) -> int:
@@ -1730,6 +1774,20 @@ PREF_EDITABLE = {
     # owner's own gitignored file and never in the code. Home greets without
     # a name when the line is missing or empty.
     "first_name": "text",
+    # The Freelance lane's keywords, one comma-separated line, as keywords is
+    # (read_freelance_prefs reads it). Settings edits it under Scoring.
+    "freelance_keywords": "text",
+}
+
+# Where a labelled line goes in a file that does not have it yet: the heading
+# it sits under, and the words under that heading. Every other line goes under
+# Title and keywords, as it always has.
+_PREF_HOME = {
+    "freelance_keywords": (
+        "## Freelance.",
+        "Lines the Freelance tab on Jobs reads. An Upwork job alert whose title, "
+        "snippet or skill tags hold one of the keywords is New, and any other "
+        "is under Other alerts."),
 }
 
 
@@ -1796,6 +1854,20 @@ def update_pref_line(key: str, value: str,
                       re.IGNORECASE | re.MULTILINE)
     if found:
         text = text[:found.start()] + line + text[found.end():]
+    elif key in _PREF_HOME:
+        # A line with a section of its own: under its heading where the file
+        # has one, after that section's last line, else the heading, its words
+        # and the line at the end of the file.
+        heading, words = _PREF_HOME[key]
+        at = text.find(heading)
+        if at < 0:
+            text = (text.rstrip() + newline + newline + heading + newline + newline
+                    + words + newline + newline + line + newline)
+        else:
+            nxt = re.compile(r"^#{1,6}[ \t]", re.MULTILINE).search(text, at + len(heading))
+            end = nxt.start() if nxt else len(text)
+            text = (text[:end].rstrip() + newline + line + newline
+                    + (newline + text[end:] if nxt else ""))
     else:
         if "## Title and keywords." not in text:
             text = (text.rstrip() + newline + newline + "## Title and keywords."
@@ -1959,6 +2031,96 @@ def read_read_prefs(config: dict | None = None) -> dict:
         _warn_once(_READ_KEY, "The read-first lines could not be read "
                    f"({type(err).__name__}), using the defaults.")
         out = {key: default for key, default, _low, _high in _READ_LINES}
+    return out
+
+
+# The Freelance lane (owner's brief, 2 Dec). Two labelled lines, read the way
+# the read-first lines are: the keywords that say which Upwork alerts are his
+# kind of work, and how many days a row waits with no action before it closes
+# by itself. These are only what is used when the preferences file cannot
+# supply them.
+DEFAULT_FREELANCE_KEYWORDS = (
+    "medical device", "medtech", "62304", "13485", "14971", "IVD", "IVDR", "MDR",
+    "FDA", "510(k)", "SaMD", "QMS", "design controls", "81001")
+DEFAULT_FREELANCE_EXPIRE_DAYS = 14
+_FREELANCE_KEY = "freelance"
+
+
+def freelance_fell_back() -> bool:
+    """True when this process found a Freelance line missing or unreadable."""
+    return _FREELANCE_KEY in _WARNED
+
+
+def split_keywords(raw) -> list[str]:
+    """A comma-separated line as its keywords: trimmed, empties dropped, and a
+    keyword said twice, whatever its capitals, kept once, in the line's order."""
+    out, seen = [], set()
+    for part in str(raw or "").split(","):
+        word = " ".join(part.split())
+        if word and word.casefold() not in seen:
+            seen.add(word.casefold())
+            out.append(word)
+    return out
+
+
+def read_freelance_prefs(config: dict | None = None) -> dict:
+    """{"keywords": [...], "expire_days": 14} from the preferences file.
+
+    freelance_keywords is one comma-separated line and freelance_expire_days a
+    whole number from 1 to 365, live copy first and the tracked template
+    second. Like read_read_prefs this never raises: a line that is missing,
+    empty or out of its range takes its default, the starting list and 14, and
+    whatever went wrong is one WARNING per run naming every line concerned,
+    because neither the hourly inbox run nor a page may stop over a preference.
+    """
+    out = {"keywords": list(DEFAULT_FREELANCE_KEYWORDS),
+           "expire_days": DEFAULT_FREELANCE_EXPIRE_DAYS}
+    try:
+        config = config or load_config()
+        prefs_rel = config.get("prefs_file", "config/profile/preferences.md")
+        text = where = None
+        for path in (REPO_ROOT / prefs_rel,
+                     REPO_ROOT / "config" / "preferences.template.md"):
+            if path.exists():
+                text, where = path.read_text(encoding="utf-8-sig"), path
+                break
+        if text is None:
+            _warn_once(_FREELANCE_KEY, "No preferences file found for the Freelance "
+                       "lines, using the starting keywords and "
+                       f"{DEFAULT_FREELANCE_EXPIRE_DAYS} days.")
+            return out
+        problems = []
+        line = re.search(r"^freelance_keywords:[ \t]*([^\r\n]*)$", text,
+                         re.IGNORECASE | re.MULTILINE)
+        words = split_keywords(line.group(1)) if line else []
+        if words:
+            out["keywords"] = words
+        elif line:
+            problems.append("The freelance_keywords line is empty, using the "
+                            "starting list.")
+        else:
+            problems.append("There is no freelance_keywords line, using the "
+                            "starting list.")
+        days = re.search(r"^freelance_expire_days:[ \t]*([0-9]+)[ \t]*\r?$", text,
+                         re.IGNORECASE | re.MULTILINE)
+        if days and 1 <= int(days.group(1)) <= 365:
+            out["expire_days"] = int(days.group(1))
+        else:
+            seen = re.search(r"^[^\w\n]*freelance_expire_days\b[^\n]*$", text,
+                             re.IGNORECASE | re.MULTILINE)
+            problems.append(
+                (f"The freelance_expire_days line {seen.group(0).strip()[:60]!r} is not "
+                 "a whole number from 1 to 365" if seen
+                 else "There is no freelance_expire_days line")
+                + f", using {DEFAULT_FREELANCE_EXPIRE_DAYS}.")
+        if problems:
+            _warn_once(_FREELANCE_KEY, f"The Freelance lines in {where} fell back to "
+                       "the defaults. " + " ".join(problems))
+    except Exception as err:  # noqa: BLE001  never stop a run or a page over a preference
+        _warn_once(_FREELANCE_KEY, "The Freelance lines could not be read "
+                   f"({type(err).__name__}), using the defaults.")
+        out = {"keywords": list(DEFAULT_FREELANCE_KEYWORDS),
+               "expire_days": DEFAULT_FREELANCE_EXPIRE_DAYS}
     return out
 
 

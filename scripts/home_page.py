@@ -671,6 +671,9 @@ def build_model(conn, data: dict, config: dict, now=None, item: str | None = Non
     light_list = lights(data, config, last_push)
     jmodel = jp.build_model(data, now=ap.iso(moment))
     bmodel = __import__("board_page").board_model(data, moment)
+    # The Freelance lane, as the Jobs tab counts it (freelance.build_model).
+    fmodel = __import__("freelance").build_model(data.get("freelance") or [],
+                                                 now=ap.iso(moment))
     items = build_items(data, config, conn, moment, light_list, jmodel, bmodel, push_on)
     done = done_map(conn)
     todo = [i for i in items if i["key"] not in done]
@@ -697,6 +700,7 @@ def build_model(conn, data: dict, config: dict, now=None, item: str | None = Non
         # so the two pages always agree.
         "follow_ups_due": len(threads_due(conn, moment)),
         "lights": light_list, "jobs": bd.job_verdicts(data), "jmodel": jmodel, "bmodel": bmodel,
+        "fmodel": fmodel,
         "week": week_model(data, top_history(conn), moment),
         "name": rc.read_first_name(config), "data": data, "config": config,
         "companies": companies(conn, company_ids),
@@ -705,7 +709,9 @@ def build_model(conn, data: dict, config: dict, now=None, item: str | None = Non
 
 # ================================================================ the welcome
 
-# The five tiles: (group, one, many, where it links, icon, colour group).
+# The five one-figure tiles: (group, one, many, where it links, icon, colour
+# group). The Freelance tile, with its two figures, is drawn after the Jobs
+# group's two (freelance_tile).
 FIGURES = (("urgent", "urgent story", "urgent stories", "#group-urgent", "story", "story"),
            ("top", tiers.NAMES["top"], tiers.NAMES["top"], "/jobs#group-top", "top", "jobs"),
            ("question", tiers.NAMES["question"], tiers.NAMES["question"], "/jobs#group-question",
@@ -741,9 +747,39 @@ def figure_counts(model: dict) -> dict:
             "threads": model.get("follow_ups_due", c["threads"]), "apps": c["apps"]}
 
 
+def freelance_counts(model: dict) -> dict:
+    """The Freelance tile's two numbers, New and Applied: freelance.counts,
+    the function the Freelance tab's bands on Jobs read, so the two pages
+    cannot disagree. Noughts on a model drawn before the lane."""
+    import freelance
+    fmodel = model.get("fmodel")
+    counts = freelance.counts(fmodel) if fmodel else {}
+    return {"new": int(counts.get("new") or 0), "applied": int(counts.get("applied") or 0)}
+
+
+def freelance_tile(model: dict) -> str:
+    """Freelance, in the Jobs group's purple: two figures, New and Applied,
+    one over the other in the room a single figure takes, and a link to the
+    Freelance tab on Jobs. At 0 and 0 it keeps the colour with the softer
+    glow, and a figure at 0 is muted."""
+    c = freelance_counts(model)
+    comma = '<span class="visually-hidden">, </span>'
+    ones = "".join(
+        f'<span class="ht-fig-one{" is-zero" if not c[key] else ""}">'
+        f'<span class="ht-fignum">{c[key]}</span><span class="ht-figpart">{word}</span>{comma}</span>'
+        for key, word in (("new", "New"), ("applied", "Applied")))
+    zero = " is-zero" if not (c["new"] or c["applied"]) else ""
+    return (f'<a class="ht-figlink ht-fig2 glow-tile g-jobs{zero}" id="figure-freelance" '
+            f'href="/jobs?tab=freelance" data-group="freelance">{chip("jobs", "jobs")}'
+            f'<span class="ht-fig-pair">{ones}</span>'
+            '<span class="ht-figword">Freelance</span></a>')
+
+
 def figures_html(model: dict) -> str:
-    """The five tiles, each in its group's colour. One at 0 keeps the colour
-    with a softer glow and its number muted."""
+    """The six tiles, each in its group's colour: the five with one figure,
+    and Freelance, with two, after the Jobs group's Top prospects and One
+    question away. One at 0 keeps the colour with a softer glow and its
+    number muted."""
     c = figure_counts(model)
     out = []
     for key, one, many, href, icon, group in FIGURES:
@@ -755,7 +791,9 @@ def figures_html(model: dict) -> str:
                    f'id="figure-{key}" href="{esc(href)}" data-group="{key}">{chip(icon, group)}'
                    f'<span class="ht-fignum">{n}</span>'
                    f'<span class="ht-figword">{esc(word)}</span></a>')
-    return (f'<nav class="ht-figs ht-figs-5" aria-label="What needs you, by kind">'
+        if key == "question":
+            out.append(freelance_tile(model))
+    return (f'<nav class="ht-figs ht-figs-6" aria-label="What needs you, by kind">'
             f'{"".join(out)}</nav>')
 
 
@@ -1555,7 +1593,7 @@ a{color:inherit}
    the first across the width, three and two from 600px, five across from
    1024px ---- */
 /* Every tile the same height: the rows share the tallest. */
-.ht-figs{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));grid-auto-rows:1fr;gap:12px}
+.ht-figs{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));grid-auto-rows:1fr;gap:12px}
 .ht-figlink{display:flex;flex-direction:column;align-items:flex-start;min-width:0;min-height:44px;padding:16px;background-color:var(--surface);border:1px solid var(--border-subtle);border-radius:12px;color:var(--text-1);text-decoration:none;--focus-gap:var(--canvas);transition:border-color var(--dur) ease-out}
 .ht-figlink:hover{border-color:var(--border-strong)}
 .ht-figlink:hover .ht-figword{text-decoration:underline;text-decoration-color:var(--link-line);text-underline-offset:3px}
@@ -1563,8 +1601,15 @@ a{color:inherit}
 .ht-fignum{font-size:40px;line-height:48px;font-weight:600;font-variant-numeric:tabular-nums}
 .ht-figword{margin-top:2px;font-size:16px;line-height:24px;font-weight:400;color:var(--text-2)}
 .ht-figlink.is-zero .ht-fignum{color:var(--text-3)}
-@container app (max-width:599.98px){.ht-figs{grid-template-columns:repeat(2,minmax(0,1fr))}.ht-figs > .ht-figlink:first-child{grid-column:1 / -1}}
-@container app (min-width:600px) and (max-width:1023.98px){.ht-figs{grid-template-columns:repeat(6,minmax(0,1fr))}.ht-figs > .ht-figlink{grid-column:span 2}.ht-figs > .ht-figlink:nth-child(n + 4){grid-column:span 3}}
+/* The Freelance tile's two figures, one over the other in the room one
+   figure takes, each with its word beside it. */
+.ht-fig-pair{display:flex;flex-direction:column;min-width:0;min-height:48px}
+.ht-fig-one{display:flex;align-items:baseline;gap:8px;min-width:0}
+.ht-fig-one .ht-fignum{font-size:20px;line-height:24px}
+.ht-figpart{font-size:14px;line-height:24px;color:var(--text-2)}
+.ht-fig-one.is-zero .ht-fignum{color:var(--text-3)}
+@container app (max-width:599.98px){.ht-figs{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@container app (min-width:600px) and (max-width:1023.98px){.ht-figs{grid-template-columns:repeat(3,minmax(0,1fr))}}
 /* ---- the health panel, under the lights ---- */
 .ht-health{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;margin-top:16px}
 .ht-health-widgets{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
@@ -1706,6 +1751,9 @@ a{color:inherit}
   .ht-figlink > .gchip{margin-bottom:0}
   .ht-fignum{font-size:28px;line-height:32px}
   .ht-figword{grid-column:1 / -1;margin-top:0;font-size:14px;line-height:18px}
+  .ht-fig-pair{min-height:0}
+  .ht-fig-one .ht-fignum{font-size:18px;line-height:20px}
+  .ht-figpart{line-height:20px}
 }
 @media (pointer:coarse){
   .btn,.seg{height:44px}

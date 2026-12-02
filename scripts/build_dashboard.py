@@ -190,7 +190,9 @@ def rate_metrics(conn, floor, days: int = 90) -> dict:
              - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
     rows = [dict(r) for r in conn.execute(
         "SELECT day_rate, rate_band, first_seen, pay_currency, pay_period, pay_min, pay_max"
-        " FROM opportunities WHERE first_seen > ?", (since,))]
+        # The market panel is of roles. A Freelance alert's price is not one.
+        " FROM opportunities WHERE first_seen > ? AND " + radar_common.not_lane_sql(conn),
+        (since,))]
     # A euro figure is worked out again as the panel is drawn, at the euro
     # rate set in Settings where there is one (radar_common.convert_to_day_rate),
     # so a rate set later reaches every advert in the window. Nothing stored
@@ -236,7 +238,7 @@ def deaths_by_gate(conn, days: int = 90) -> dict:
     gated = 0
     for r in conn.execute(
             "SELECT failed_gates FROM opportunities WHERE first_seen > ?"
-            " AND tier IS NOT NULL", (since,)):
+            " AND tier IS NOT NULL AND " + radar_common.not_lane_sql(conn), (since,)):
         gated += 1
         try:
             for g in json.loads(r["failed_gates"] or "[]"):
@@ -342,6 +344,13 @@ def collect(conn, config) -> dict:
     all_opportunities = [dict(r) for r in conn.execute(
         "SELECT * FROM opportunities"
         " ORDER BY (combined IS NULL), combined DESC, first_seen DESC")]
+    # The Freelance lane (freelance.py). An Upwork alert is a row here and not
+    # a role, so it is taken out before anything is counted, sorted or drawn:
+    # no tier, no count on Jobs or Home, no arrival in the flow, no board
+    # light and no ageing ever sees one. The lane's own tab and tile read
+    # this list. A database from before the lane has no such row.
+    freelance_rows = [o for o in all_opportunities if radar_common.in_lane(o)]
+    all_opportunities = [o for o in all_opportunities if not radar_common.in_lane(o)]
     # Read the advert first (30 Nov). A role scored on its card alone says
     # nothing on any page about what its advert does or does not contain, and
     # is never shown in Top prospects, whatever an older score stored.
@@ -561,6 +570,8 @@ def collect(conn, config) -> dict:
         "threshold": threshold, "fast": fast, "floor": floor, "fresh": fresh,
         "opportunities": opportunities, "acknowledged": acknowledged,
         "applied": applied,
+        # Upwork job alerts, every one on file in any state (freelance.py).
+        "freelance": freelance_rows,
         # The applications board, one entry per application on it, or None
         # when no writer has opened the database since the board arrived.
         "applications": applications.load(conn),
@@ -2856,6 +2867,20 @@ def render_health_page(data: dict, config: dict, db_label: str) -> str:
                 f'style="margin-top:12px"><ul><li><span class="num">'
                 f'{cc["configured"]}</span>connectors, all spoken to inside '
                 f'{cc["quiet_days"]} days</li></ul></div></section>')
+
+    # An Upwork job alert the reader could not follow is a fault of Radar's,
+    # said here until the row is dealt with on the Freelance tab, where it
+    # waits under Other alerts with its subject line.
+    try:
+        import freelance
+        unread = freelance.build_model(data.get("freelance") or [])["faults"]
+    except Exception:                              # noqa: BLE001  never costs the page
+        unread = 0
+    if unread:
+        attention_bits.append(
+            f'<li><span class="num">{unread}</span>Upwork '
+            f'{"alert" if unread == 1 else "alerts"} Radar could not read, on the '
+            '<a href="/jobs?tab=freelance">Freelance tab</a> under Other alerts</li>')
 
     attention = ""
     if attention_bits:
