@@ -88,7 +88,8 @@ def reads_today(conn, now: str | None = None) -> int:
     now = now or _now()
     return conn.execute(
         "SELECT COUNT(*) FROM opportunities WHERE auto_read_at >= ?"
-        " AND auto_read IN (?, ?, ?)", (_day_start(now), TRYING, READ, FAILED)).fetchone()[0]
+        " AND auto_read IN (?, ?, ?) AND " + rc.not_lane_sql(conn),
+        (_day_start(now), TRYING, READ, FAILED)).fetchone()[0]
 
 
 def waiting_rows(conn) -> list[dict]:
@@ -99,7 +100,9 @@ def waiting_rows(conn) -> list[dict]:
         "SELECT id, title, company, source_url, description_text, first_seen"
         " FROM opportunities WHERE auto_read = ? AND gate_sector = 1 AND gate_cv = 1"
         " AND tier IN ('top', 'question') AND " + OPEN_SQL
-        + " AND " + rc.NOT_APPLIED_SQL + " ORDER BY first_seen, id", (WAITING,))]
+        # A Freelance alert is never read at source: nothing is asked of Upwork.
+        + " AND " + rc.NOT_APPLIED_SQL + " AND " + rc.not_lane_sql(conn)
+        + " ORDER BY first_seen, id", (WAITING,))]
 
 
 def listed_rows(conn, ids: list[int]) -> list[dict]:
@@ -110,7 +113,8 @@ def listed_rows(conn, ids: list[int]) -> list[dict]:
         row = conn.execute(
             "SELECT id, title, company, source_url, description_text, first_seen"
             " FROM opportunities WHERE id = ? AND (auto_read IS NULL OR auto_read = ?)"
-            " AND " + OPEN_SQL + " AND " + rc.NOT_APPLIED_SQL, (item_id, WAITING)).fetchone()
+            " AND " + OPEN_SQL + " AND " + rc.NOT_APPLIED_SQL
+            + " AND " + rc.not_lane_sql(conn), (item_id, WAITING)).fetchone()
         if row is not None:
             out.append(dict(row))
     return out
@@ -234,7 +238,8 @@ def _claim(conn, item_id: int) -> bool:
     rc.begin_write(conn)
     cur = conn.execute("UPDATE opportunities SET auto_read = ?, auto_read_at = ?"
                        " WHERE id = ? AND (auto_read = ? OR auto_read IS NULL) AND "
-                       + rc.NOT_APPLIED_SQL, (TRYING, _now(), item_id, WAITING))
+                       + rc.NOT_APPLIED_SQL + " AND " + rc.NOT_LANE_SQL,
+                       (TRYING, _now(), item_id, WAITING))
     conn.commit()
     return bool(cur.rowcount)
 
@@ -332,14 +337,16 @@ def _settle_stale(conn, out: dict) -> None:
     """Roles left trying by a run that never finished are failed, once."""
     cutoff = _later(-STALE_TRYING_SECONDS)
     stale = [r[0] for r in conn.execute(
-        "SELECT id FROM opportunities WHERE auto_read = ? AND auto_read_at < ?",
-        (TRYING, cutoff))]
+        "SELECT id FROM opportunities WHERE auto_read = ? AND auto_read_at < ?"
+        # Not a Freelance alert, which the reader never takes and never settles.
+        " AND " + rc.not_lane_sql(conn), (TRYING, cutoff))]
     if not stale:
         return
     rc.begin_write(conn)
     conn.executemany(
         "UPDATE opportunities SET auto_read = ?, auto_read_note = ?"
-        " WHERE id = ? AND auto_read = ? AND " + rc.NOT_APPLIED_SQL,
+        " WHERE id = ? AND auto_read = ? AND " + rc.NOT_APPLIED_SQL
+        + " AND " + rc.NOT_LANE_SQL,
         [(FAILED, "the read did not finish", oid, TRYING) for oid in stale])
     conn.commit()
     out["settled"] = len(stale)

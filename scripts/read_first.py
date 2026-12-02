@@ -78,6 +78,7 @@ def _open_rows(conn) -> list[dict]:
     return [dict(r) for r in conn.execute(
         "SELECT * FROM opportunities WHERE tier IS NOT NULL AND " + OPEN_SQL
         + " AND added_at IS NULL AND " + rc.NOT_APPLIED_SQL
+        + " AND " + rc.not_lane_sql(conn)
         + " ORDER BY first_seen DESC, id DESC")]
 
 

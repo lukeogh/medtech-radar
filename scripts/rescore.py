@@ -227,6 +227,8 @@ def rescore_opportunities(conn, config, usage_total) -> tuple[int, int]:
         " AND acknowledged_at IS NULL AND added_at IS NULL"
         " AND closed_at IS NULL AND dismissed_at IS NULL"
         " AND expired_at IS NULL AND " + radar_common.NOT_APPLIED_SQL
+        # A Freelance alert has no tier and is never scored.
+        + " AND " + radar_common.NOT_LANE_SQL
     ).fetchall()
     return _rescore_rows(conn, config, usage_total, rows)
 
@@ -248,13 +250,14 @@ def regate_backlog(conn, config, usage_total, cap: int, dry_run: bool = False):
         "SELECT * FROM opportunities WHERE tier IS NULL"
         " AND acknowledged_at IS NULL AND added_at IS NULL"
         " AND closed_at IS NULL AND dismissed_at IS NULL AND expired_at IS NULL"
-        " AND " + radar_common.NOT_APPLIED_SQL +
+        " AND " + radar_common.NOT_APPLIED_SQL + " AND " + radar_common.NOT_LANE_SQL +
         " ORDER BY id LIMIT ?", (cap,)).fetchall()
     remaining = conn.execute(
         "SELECT COUNT(*) FROM opportunities WHERE tier IS NULL"
         " AND acknowledged_at IS NULL AND added_at IS NULL"
         " AND closed_at IS NULL AND dismissed_at IS NULL"
         " AND expired_at IS NULL AND " + radar_common.NOT_APPLIED_SQL
+        + " AND " + radar_common.NOT_LANE_SQL
     ).fetchone()[0] - len(rows)
     if dry_run:
         return {"examined": len(rows), "rescored": 0, "failed": 0,
@@ -283,13 +286,15 @@ def rescore_stale_cv(conn, config, usage_total, cap: int) -> tuple[int, int, int
         " AND acknowledged_at IS NULL"
         " AND closed_at IS NULL AND dismissed_at IS NULL AND expired_at IS NULL"
         " AND " + radar_common.NOT_APPLIED_SQL + " AND " + NOT_SPEC_SQL +
+        " AND " + radar_common.NOT_LANE_SQL +
         " AND COALESCE(cv_version, '') <> ?"
         " ORDER BY combined DESC LIMIT ?", (current, cap)).fetchall()
     remaining = conn.execute(
         "SELECT COUNT(*) FROM opportunities WHERE combined IS NOT NULL"
         " AND acknowledged_at IS NULL AND COALESCE(cv_version, '') <> ?"
         " AND closed_at IS NULL AND dismissed_at IS NULL AND expired_at IS NULL"
-        " AND " + radar_common.NOT_APPLIED_SQL + " AND " + NOT_SPEC_SQL,
+        " AND " + radar_common.NOT_APPLIED_SQL + " AND " + NOT_SPEC_SQL
+        + " AND " + radar_common.NOT_LANE_SQL,
         (current,)).fetchone()[0] - len(rows)
     fixed, failed = _rescore_rows(conn, config, usage_total, rows)
     return fixed, failed, max(0, remaining)
@@ -331,7 +336,10 @@ def affected(conn, config, scope: str) -> dict:
     if scope not in AFFECTED_SCOPES:
         raise ValueError(f"scope must be one of {', '.join(AFFECTED_SCOPES)}")
     current = scoring.get_cv_version(config)
-    reach = _OPEN_SCORED
+    # A Freelance alert is not a role, whatever a row moved into the lane
+    # still holds of an old score. The Settings page asks on a read-only
+    # connection, which may open a database from before the lane's columns.
+    reach = _OPEN_SCORED + " AND " + radar_common.not_lane_sql(conn)
     args: tuple = ()
     if scope == "stale":
         reach += " AND COALESCE(cv_version, '') <> ?"

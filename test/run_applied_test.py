@@ -2793,6 +2793,31 @@ EXCEPTIONS = {
         "the automatic read's own record of what it did with a role it took, "
         "which moves no score, tier or stamp, and a role applied for while it "
         "was read is recorded as skipped",
+    # ---- the Freelance lane's own rows (freelance.py, 2 Dec). A row with a
+    # lane is an Upwork alert and no role: it has no role key, so it is on no
+    # chain, it is never on the board, and each statement names the lane.
+    ("freelance.py", "_see_again", "seen_count = seen_count + 1"):
+        "a second sighting of a Freelance alert, by its id and the lane",
+    ("freelance.py", "_see_again", "SET pay_currency = ?"):
+        "a Freelance alert with no pay figure takes a later alert's, by its id and the lane",
+    ("freelance.py", "_see_again", "SET title = ?, freelance_fault = NULL"):
+        "a Freelance alert first kept with no title takes one from a later alert, by its id and the lane",
+    ("freelance.py", "_keep", "seen_count = seen_count + 1"):
+        "a second sighting of a Freelance alert with no job id, by its key and the lane",
+    ("freelance.py", "act", "SET applied_at = ?"):
+        "Mark applied on a Freelance alert stamps its own row, which is the point of it",
+    ("freelance.py", "act", "SET applied_at = NULL"):
+        "its undo clears that row's stamp, and a Freelance row has no chain to reach",
+    ("freelance.py", "act", "SET acknowledged_at = ?"):
+        "Acknowledge on a Freelance alert, whose statement refuses an applied one itself",
+    ("freelance.py", "act", "SET acknowledged_at = NULL"):
+        "the undo of that, on the one row",
+    ("freelance.py", "act", "SET closed_at = ?"):
+        "Close role closes an applied Freelance alert, by the owner's brief: that is what it is for",
+    ("freelance.py", "act", "SET closed_at = NULL"):
+        "the undo of that, back to Applied",
+    ("freelance.py", "act", "SET freelance_acted_at = ?"):
+        "Reopen starts a Freelance alert's clock again, and no role has that column set",
     # ---- picks that only list rows
     ("touch.py", "flip_opportunity", "SELECT id, company, title, acknowledged_at"):
         "lists the rows to mark, and the loop that follows leaves an applied "

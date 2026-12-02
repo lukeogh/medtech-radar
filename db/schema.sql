@@ -67,7 +67,19 @@ CREATE TABLE IF NOT EXISTS opportunities (
   -- collected row. Set in code, never by a model (hand_roles).
   added_at          TEXT,
   hand_type         TEXT,             -- contract | permanent | fixed-price
-  upwork_fee        REAL              -- the fee Upwork takes, a percentage, Upwork roles only
+  upwork_fee        REAL,             -- the fee Upwork takes, a percentage, Upwork roles only
+  -- The Freelance lane (freelance.py). An Upwork job alert that arrived by
+  -- email. lane is freelance on such a row and NULL on every role, and every
+  -- statement that walks the roles leaves a row with a lane out. The rest are
+  -- what the alert said, NULL on every other row. Set in code, never by a model.
+  lane              TEXT,             -- freelance | NULL
+  freelance_job_id  TEXT,             -- the Upwork job id from the alert's link
+  freelance_alert_at TEXT,            -- when the alert arrived
+  freelance_snippet TEXT,             -- the description snippet, as written and as clipped
+  freelance_skills  TEXT,             -- JSON array of the skill tags shown
+  freelance_client  TEXT,             -- JSON object: payment_verified, rating, spend, country
+  freelance_fault   TEXT,             -- why the alert could not be read, NULL when it was
+  freelance_acted_at TEXT             -- the owner's last action on the row
 );
 
 -- The landscape is companies, not rows. One row per company, keyed on the

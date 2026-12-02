@@ -226,6 +226,9 @@ def regate(conn, config: dict, floors: dict, write: bool = False,
         "SELECT * FROM opportunities WHERE tier IS NOT NULL"
         " AND closed_at IS NULL AND dismissed_at IS NULL"
         " AND expired_at IS NULL AND " + rc.NOT_APPLIED_SQL +
+        # A Freelance alert is never tiered or re-sorted. A dry run reads on
+        # a connection that may predate the lane's columns.
+        " AND " + rc.not_lane_sql(conn) +
         " ORDER BY id").fetchall()
     moves: dict[str, int] = {}
     gate_flips = {"pass to fail": 0, "fail to pass": 0}

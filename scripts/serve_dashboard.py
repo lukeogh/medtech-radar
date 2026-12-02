@@ -91,6 +91,8 @@ import cv_screen
 import cv_store
 import experience
 import experience_page
+import freelance
+import freelance_page
 import hand_roles
 import news_sources
 import sources_page
@@ -211,8 +213,11 @@ def jobs_new_since(since: int) -> dict:
     dbp = db_path()
     conn = sqlite3.connect(f"file:{dbp.as_posix()}?mode=ro", uri=True)
     try:
+        # Roles only: a Freelance alert is not a new role, and does not move
+        # the newest role's id.
+        roles = radar_common.not_lane_sql(conn)
         stamp = conn.execute(
-            "SELECT COALESCE(MAX(id), 0) FROM opportunities").fetchone()[0]
+            "SELECT COALESCE(MAX(id), 0) FROM opportunities WHERE " + roles).fetchone()[0]
         new = conn.execute(
             "SELECT COUNT(DISTINCT COALESCE(role_key, 'row-' || id))"
             " FROM opportunities WHERE id > ?"
@@ -221,7 +226,8 @@ def jobs_new_since(since: int) -> dict:
             " AND dismissed_at IS NULL AND expired_at IS NULL"
             " AND (role_key IS NULL OR role_key NOT IN (SELECT role_key"
             " FROM opportunities WHERE id <= ? AND role_key IS NOT NULL))"
-            " AND " + radar_common.NOT_APPLIED_SQL, (since, since)).fetchone()[0]
+            " AND " + radar_common.NOT_APPLIED_SQL + " AND " + roles,
+            (since, since)).fetchone()[0]
     finally:
         conn.close()
     return {"stamp": int(stamp), "new": int(new)}
@@ -236,6 +242,9 @@ def render_jobs(selected: int | None, query: dict) -> tuple[int, bytes, str]:
     board_page.board_payload) or stamp (see jobs_new_since). layout=list
     draws the Applied view as the List instead of the Board.
     current names the open role, so a fragment marks it. All read only.
+
+    tab=freelance is the Freelance tab, freelance_page.py, with its own two
+    fragments, role and queue.
     """
     view = (query.get("show") or ["open"])[0]
     if view not in jobs_page.VIEWS:
@@ -255,6 +264,22 @@ def render_jobs(selected: int | None, query: dict) -> tuple[int, bytes, str]:
     finally:
         conn.close()
     data["serve"] = True
+    # The Freelance tab (freelance_page.py): asked for by name, or by the
+    # address of a row that is a Freelance alert, which is on no other list.
+    lane_ids = {int(o["id"]) for o in data.get("freelance") or []}
+    if (query.get("tab") or [""])[0] == freelance_page.TAB or selected in lane_ids:
+        if part == "role":
+            payload = (freelance_page.role_payload(data, selected, config)
+                       if selected is not None else None)
+            if payload is None:
+                return (404, json.dumps({"ok": False, "note": "no such alert"}).encode(),
+                        "application/json")
+            return 200, json.dumps(payload).encode(), "application/json"
+        if part == "queue":
+            payload = freelance_page.queue_payload(data, _query_int(query, "current"))
+            return 200, json.dumps(payload).encode(), "application/json"
+        status, page = freelance_page.render(data, config, selected)
+        return status, page.encode("utf-8"), "text/html; charset=utf-8"
     try:
         db_label = dbp.relative_to(REPO_ROOT).as_posix()
     except ValueError:
@@ -283,6 +308,8 @@ def render_jobs(selected: int | None, query: dict) -> tuple[int, bytes, str]:
     if part == "board":
         import board_page
         payload = board_page.board_payload(data, loc)
+        # The open roles, for the count on the Roles tab above the board.
+        payload["roles"] = sum(jobs_page.tier_totals(model).values())
         return 200, json.dumps(payload).encode(), "application/json"
     reading = (query.get("reading") or ["0"])[0] == "1"
     # The Applied view is a Board unless the address asks for the List.
@@ -845,10 +872,12 @@ def set_acknowledged(item_id: int, on: bool) -> dict:
         return {"ok": False, "note": f"database busy, try again. {err}"}
     try:
         target = conn.execute(
-            "SELECT role_key FROM opportunities WHERE id = ?",
+            "SELECT role_key, lane FROM opportunities WHERE id = ?",
             (item_id,)).fetchone()
         if target is None:
             return {"ok": False, "note": f"no opportunity {item_id}"}
+        if target["lane"]:
+            return _freelance_act(conn, item_id, "ack" if on else "unack")
         key = target["role_key"]
         scope = " (id = ? OR (role_key IS NOT NULL AND role_key = ?))"
         if on:
@@ -895,10 +924,13 @@ def set_read(item_id: int) -> dict:
         return {"ok": False, "note": f"database busy, try again. {err}"}
     try:
         target = conn.execute(
-            "SELECT role_key FROM opportunities WHERE id = ?",
+            "SELECT role_key, lane FROM opportunities WHERE id = ?",
             (item_id,)).fetchone()
         if target is None:
             return {"ok": False, "note": f"no opportunity {item_id}"}
+        if target["lane"]:
+            # A Freelance alert has no New of the Roles kind. Nothing is stamped.
+            return {"ok": True, "id": item_id, "stamped": 0}
         stamped = radar_common.mark_read(conn, item_id, target["role_key"])
         conn.commit()
         return {"ok": True, "id": item_id, "stamped": stamped}
@@ -906,6 +938,21 @@ def set_read(item_id: int) -> dict:
         return {"ok": False, "note": f"database busy, try again. {err}"}
     finally:
         conn.close()
+
+
+def _freelance_act(conn, item_id: int, action: str) -> dict:
+    """One of the owner's actions on a Freelance alert, through the route the
+    same action on a role takes: Mark applied, Acknowledge, Close role and
+    their undos (freelance.act). Its own stamps in one statement, under the
+    write lock, committed here. Nothing a role's action also does is done:
+    no chain, no application, no rating, no read stamp."""
+    radar_common.begin_write(conn)
+    result = freelance.act(conn, item_id, action)
+    if result.get("ok"):
+        conn.commit()
+    else:
+        conn.rollback()
+    return result
 
 
 def _refused(conn, item_id: int, applied_matters: bool = False) -> dict:
@@ -978,10 +1025,13 @@ def set_lifecycle(item_id: int, action: str, seen: str | None = None) -> dict:
         return {"ok": False, "note": f"database busy, try again. {err}"}
     try:
         target = conn.execute(
-            "SELECT role_key FROM opportunities WHERE id = ?",
+            "SELECT role_key, lane FROM opportunities WHERE id = ?",
             (item_id,)).fetchone()
         if target is None:
             return {"ok": False, "note": f"no opportunity {item_id}"}
+        if target["lane"]:
+            # Close role and its undo are the lane's own; Dismiss is not for it.
+            return _freelance_act(conn, item_id, action)
         key = target["role_key"]
         # What Jobs shows for the role now, read before the stamp.
         shown = (role_ratings.as_seen(role_ratings.shown_quietly(conn, item_id), seen)
@@ -1111,10 +1161,14 @@ def set_applied(item_id: int, on: bool, cv: str | None = None,
         return {"ok": False, "note": f"database busy, try again. {err}"}
     try:
         target = conn.execute(
-            "SELECT id, role_key FROM opportunities WHERE id = ?",
+            "SELECT id, role_key, lane FROM opportunities WHERE id = ?",
             (item_id,)).fetchone()
         if target is None:
             return {"ok": False, "note": f"no opportunity {item_id}"}
+        if target["lane"]:
+            # No application on the board, no saved CV and no rating: a
+            # Freelance alert is marked applied on its own row and no more.
+            return _freelance_act(conn, item_id, "apply" if on else "unapply")
         now = radar_common.now_iso()
         if on:
             if radar_common.role_is_applied(conn, item_id):

@@ -92,7 +92,8 @@ def backfill(conn, write: bool = False) -> dict:
     """Set engagement_type on every row that has none, from stored text."""
     rows = conn.execute(
         "SELECT id, title, salary_rate, ir35 FROM opportunities"
-        " WHERE engagement_type IS NULL").fetchall()
+        # A Freelance alert's type is never read off its words.
+        " WHERE engagement_type IS NULL AND " + rc.NOT_LANE_SQL).fetchall()
     counts = {v: 0 for v in VALUES}
     notes: dict[str, int] = {}
     updates = []
@@ -105,7 +106,7 @@ def backfill(conn, write: bool = False) -> dict:
     if write and updates:
         conn.executemany(
             "UPDATE opportunities SET engagement_type = ?, engagement_note = ?"
-            " WHERE id = ? AND engagement_type IS NULL", updates)
+            " WHERE id = ? AND engagement_type IS NULL AND " + rc.NOT_LANE_SQL, updates)
         conn.commit()
         rc.log_run(conn, "engagement", mode="live", items_in=len(rows),
                    items_new=len(rows) - counts["unknown"],

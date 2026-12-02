@@ -4,7 +4,7 @@ How the pieces fit, and why they fit that way.
 
 ## The shape of it
 
-Email is the ingestion bus. Every job alert, Google Alert and Dealroom notification lands in one Gmail aggregator inbox. That gives us one door to watch, free deduplication of sources, and no scraping of anywhere that would rather not be scraped. LinkedIn data arrives this way, and the radar does not fetch LinkedIn on a schedule. That is a hard rule. The one function that asks LinkedIn for a page is `check_jobs.fetch_job_page`, an anonymous read of a public job page with no login. It has two callers, the page checker, whose workflow is committed inactive and dry run, and the one fetch a click on Prepare application makes.
+Email is the ingestion bus. Every job alert, Google Alert and Dealroom notification lands in one Gmail aggregator inbox. That gives us one door to watch, free deduplication of sources, and no scraping of anywhere that would rather not be scraped. LinkedIn data arrives this way, and the radar does not fetch LinkedIn on a schedule. That is a hard rule. The one function that asks LinkedIn for a page is `check_jobs.fetch_job_page`, an anonymous read of a public job page with no login. It has two callers, the page checker, whose workflow is committed inactive and dry run, and the one fetch a click on Prepare application makes. Upwork is asked for nothing at all, by anything (the Freelance lane, below).
 
 n8n is a thin shell. It handles triggers, Gmail OAuth and email sending, and nothing else. All logic lives in versioned Python scripts under `scripts/`, which n8n calls through Execute Command nodes. The reason is one source of truth. The acceptance tests in `test/` exercise the exact code the workflows run, so there is no drift between what was tested and what runs in production. If a scoring rule changes, it changes in one file under version control.
 
@@ -1455,6 +1455,251 @@ no Prepare application or Rescore role is pressed until the restart is done.
 Rolling back is code only; the columns and every reason stay and old code
 ignores them. `test/run_quotes_test.py` checks all of it, and
 `docs/box-checks-scorer-quotes.md` holds the deploy.
+
+## The Freelance lane
+
+The owner's brief of 2 Dec 2026. Luke gets Upwork job alert emails for medical
+device work, forwarded into the Radar inbox. They are a second income stream he
+runs beside any main role, so Radar keeps them in a lighter lane of their own,
+apart from the roles and from the applications board. He can count them, read
+what the alert says, open the job on Upwork himself and mark that he has
+applied. Nothing in the lane is scored, gated or tiered. `scripts/freelance.py`
+holds the lane and `scripts/freelance_page.py` draws its tab.
+
+Three rules hold, and the code is built so that they cannot be broken by
+accident.
+
+- Radar never requests anything from Upwork: not the job link, not a tracking
+  or redirect link, not an image in the email. Not at ingest and not later,
+  from the advert checker, the automatic read or Prepare application.
+  `freelance.py` and `freelance_page.py` import nothing that can open a
+  connection, and `test/run_freelance_test.py` refuses any connection to
+  another host for its whole run. The link is stored for Luke's own browser.
+- A Freelance row is not a role. Nothing that scores, fetches, tiers, expires,
+  digests or pushes touches one, and no figure that counts roles counts one.
+- No model is called for Upwork mail, ever. The fields are pulled out in code.
+
+**Where it is kept.** A Freelance row is a row of `opportunities` with `lane`
+set to `freelance`. `lane` is NULL on every role, which is what tells the two
+apart. Eight nullable columns arrive through `_MIGRATIONS`, the way every
+column since the first schema has, and no column that was there before changes
+its meaning: `lane`, `freelance_job_id` (the Upwork job id from the link),
+`freelance_alert_at` (when the alert arrived), `freelance_snippet`,
+`freelance_skills` (a JSON list), `freelance_client` (a JSON object:
+payment_verified, rating, spend, country), `freelance_fault` (why an alert
+could not be read) and `freelance_acted_at` (the owner's last action). The row
+also uses the columns every row has: the title as the email gives it, clipped
+where the email clips it, `salary_rate` for the pay as written, the four pay
+columns, the link in `source_url`, source `upwork-alert`, company "Client not
+named" and location "Remote". It has no company, no role key, no tier, no gate
+and no score.
+
+**The skip.** `radar_common.NOT_LANE_SQL` is `lane IS NULL`, and every
+statement that walks the roles adds it to its WHERE, as it adds
+`NOT_APPLIED_SQL`. A page reads on a read-only connection that may open a
+database no writer has migrated yet, so it asks `not_lane_sql(conn)`, which is
+the same condition where the column is there and always true where it is not.
+The pages' one read, `build_dashboard.collect`, takes the Freelance rows out of
+everything before anything is counted, into a list of their own, `freelance`,
+which the tab and Home's tile read. The places that skip: the scorer's queue
+and the three re-score selections, Rescore affected, the re-sort, read-first,
+the pay backfill, the engagement backfill, the digest's five selections, the
+advert checker's due list, its spot check and its forty-five day expiry, the
+automatic read's queue, its claim, its count of the day's reads and its
+settling of a read left unfinished, Prepare application and the tailored CV,
+the board's sync and Mark applied's stamp, `touch.py mark`, the Jobs page's
+notice of new roles, the market panel, deaths by gate and the CV page's counts.
+The Watchlist and Insights reach a role through its company, which a Freelance
+row never has. `test/run_freelance_test.py` checks each one against a database
+that holds Freelance rows beside a copy that does not, a moved row with a Top
+score still on it among them, and scans every script's syntax for a statement
+that walks the table without the condition, with the exceptions named and
+explained in the runner.
+
+**Recognising the mail.** `process_email.main` reads the email and asks
+`freelance.recognise` before anything else, so an alert is kept whatever state
+the CV, the floors or the API key are in. An alert is known by what it is,
+never by one address: the subject says New job alert, and the mail says Upwork,
+in its sender, in a link, in the From line a forward's wrapper keeps, or in its
+words. The sender may be an upwork.com address or any mailbox that forwarded
+and wrapped the alert. What can be read of it is the reader's business: an
+alert with no job link to follow is kept unread, with the fault said, and is
+never sent to be scored. Mail that is Upwork's, or holds
+Upwork job links, and is not an alert (a digest, membership, a message) never
+becomes a role: it is logged and left, and the run's note says how many job
+links it held, so an alert whose subject line changed does not go unnoticed.
+Everything else goes down the ordinary path as before, and mail that never
+says Upwork, in its sender, its subject or its body, is answered at once with
+its body not read. A link wrapped by Outlook Safe Links is unwrapped from the
+wrapper's own `url` parameter, in code.
+
+A link is taken as Upwork's only where a browser and the code agree on whose it
+is: the scheme, a host of letters, digits, dots and hyphens, then the path. A
+link with a user part or a backslash before its path is nobody's, because a
+browser may open another site than the one its text seems to name, and the link
+is kept for Luke to press.
+
+**Reading it.** `freelance.read_alert` reads the jobs in code: one email can
+hold one job or several. Each job's block opens at its link, or closes at it
+where the link's words name no job ("View job"), and the pay, the snippet, the
+skill tags and the client facts are found in the block by what they look like.
+An alert's words are somebody else's, and every email passes the recogniser, so
+the reader reads each character once: no pattern is tried again from every
+place in a run, and the HTML flattener is fed and never closed, because closing
+goes over the rest of a page again for each tag left open. The runner times it
+on mail written to be slow. A K or M multiplies a figure only where it stands
+against it ($5K), never where the next word starts with one ($50.00 More than
+30 hrs/week). A range's second figure carries its own sign or stands against
+the first with a dash, so "$45.00 - 3 to 6 months" is one rate. The pay is one
+fact in five columns, and a later alert fills it whole or not at all. Half a
+character, which the workflow's cut by length can leave,
+is taken out before anything is stored or hashed.
+The reader was written on 2 Dec 2026 with no real Upwork alert within reach, so
+it has not been checked against one, and `test/run_freelance_test.py` fails on
+purpose until real alerts, scrubbed, are in `test/fixtures/upwork/` (its README
+says how, and `test/make_upwork_fixture.py` does the scrubbing). An alert the
+reader cannot follow is never dropped: a job with no title is kept with its
+link, and an alert with no job link is kept as one row under its subject line,
+each with `freelance_fault` set. It sits under Other alerts, and Radar's health
+counts it under Needs you until the row is dealt with.
+
+**One job, one row.** The same job arriving twice, by a second alert or after
+a hand forward, is one row, keyed on the Upwork job id. A second sighting bumps
+`last_seen` and `seen_count` and fills what the first alert did not say: the
+snippet, the skill tags, the pay, and any client fact the row lacks. It
+replaces nothing and moves no clock, with one exception: a row first kept with
+no title, under its subject line with the fault said, takes its title from a
+later alert that reads in full, and is a fault no more. The row's `url_hash` is
+in the lane's own name space, so Add a role still takes the same link as a role
+of its own. A job a role on Jobs already holds, one Luke added by hand, makes
+no second row, and his role is not touched. A link with no job id is keyed on
+the link, and an alert that could not be read on a digest of its sender,
+subject and date.
+
+**What the inbox records.** Each piece of Upwork mail is one `inbox` row in
+`runs`, because the inbox did run, with no items counted and no tokens: the
+counts of roles seen and new are of roles. The note says what the mail was and
+what was kept.
+
+A job that cannot be stored does not cost the alert its other jobs: it is said
+on one row for the email, under its subject line, with the fault. An alert that
+cannot be kept at all is counted the way an email whose extraction fails is
+(`email_attempts`): the answer carries `extract_failed`, the attempts so far
+and `give_up` at three, so the workflow leaves it for another try and then
+shelves it under `radar-failed`, and it does not come round every hour for
+ever. Keeping it clears the count. A database that is busy is not counted: the
+run stops, as for any email, and the email is tried again. Mail the recogniser
+itself stops on is counted the same way and is not sent on to be scored, since
+it may be Upwork's.
+
+**The groups.** Where a row sits is worked out each time a page is drawn
+(`freelance.state_of`), from facts already stored, and is never stored itself.
+A stored copy of a derivable fact is a second source of truth that would one
+day disagree with the first.
+
+- New: its title, snippet or skill tags hold one of the keywords, capitals
+  ignored, a keyword matching wherever its letters are.
+- Other alerts: it holds none, or it could not be read. Nothing is thrown away.
+- Applied: `applied_at` is set, by Mark applied.
+- Closed: Acknowledge stamped `acknowledged_at`, or Close role stamped
+  `closed_at` on an applied row, or one of two clocks ran out. A New or Other
+  row with no action for `freelance_expire_days` closes as expired, because
+  Radar cannot check whether the job is still open. An Applied row with no
+  action for the board's own quiet days (`applications.CLOSE_DAYS`, 21) closes
+  as no reply, so the Applied count stays honest. Each clock counts from the
+  later of the row's arrival (or the day applied) and `freelance_acted_at`.
+  Neither writes a stamp, and `expired_at` is never set on a Freelance row.
+
+`freelance.build_model` gives the four lists, newest alert first, and
+`freelance.counts` their counts. The tab's bands and Home's tile both read that
+one function.
+
+**The keywords.** Two labelled lines in the preferences file, read by
+`radar_common.read_freelance_prefs` the way the read-first lines are:
+`freelance_keywords`, one comma-separated line, and `freelance_expire_days`. A
+line that is missing, empty or unreadable falls back to the starting list and
+14 with one logged warning, and the inbox run's note says so. Settings has
+Freelance keywords as a further group of the Scoring card, as chips in the
+dialog the title and keywords use, saved through `/profile/setting`. Because
+the group is worked out on every draw, a changed list re-sorts every row on
+file at once, with nothing written and nothing re-scored. The scorer reads the
+whole preferences file, these two lines included. The section's words say they
+are read by nothing that scores.
+
+**The tab.** Jobs has two tabs under its title, Roles and Freelance, each with
+its count: the open roles, and the New alerts. Roles is the page as it was and
+stays the default. The tab last chosen is remembered for the browser tab's
+session (`sessionStorage`), and only `/jobs` with nothing after it follows the
+memory, so a link to a view, a role or a tier opens what it names. It does not
+follow it when the page was reached with Back or Forward, or Back from
+Freelance could never reach Roles. Each tab's count is sent with every redraw
+of its list, and the board's, so it follows an action without a reload.
+Freelance
+is `/jobs?tab=freelance`, with `/jobs/<id>?tab=freelance` for one alert and
+two JSON fragments, `part=role` and `part=queue`. Its four groups are on the
+tiers' band with the tiers' pill, a count and a chevron: New and Applied open,
+Other alerts and Closed folded. A row is the title, then the money, the
+client's country and the client's spend, with an Upwork tag. The pane is the
+role pane's layout with fewer cards: the title, Money, Client and From the
+alert, which holds the snippet and the skill tags in the advert's place. There
+is no gate tile, no score, no reason, no Prepare application and nothing that
+fetches.
+
+The money card uses the conversion Add a role uses (`radar_common.gate_pay`
+and `about_words`): the amount as written, then what is left in pounds after
+Upwork's fee at the Settings figure, to the nearest £5, an hourly rate also as
+a day. It says nothing of a pass, a fail or a floor. A currency with no
+exchange rate set says Check the rate, with the link to Settings.
+
+**The actions.** Open the advert on Upwork is a plain link in a new tab. Mark
+applied, Acknowledge, Close role and their undos go through the routes the same
+actions on a role use (POST `/apply`, `/unapply`, `/ack`, `/unack`, `/close`,
+`/unclose`), behind the write guard like every write. Each handler hands a
+Freelance row to `freelance.act`, which writes the row's own stamp and
+`freelance_acted_at` in one statement that carries its condition, and nothing
+else: no chain, no application on the board, no saved CV, no rating and no read
+stamp. Close role closes an applied row here, which the same route refuses for
+an applied role. Reopen clears the owner's close, or starts a clock again that
+ran out. Dismiss, Your rating, Edit, Prepare application and the tailored CV
+refuse a Freelance row.
+
+**Home.** A sixth tile, Freelance, in the Jobs purple, after Top prospects and
+One question away, with two figures, New and Applied, linking to the tab. The
+other five tiles and every other figure are as they were.
+
+**The one-off move.** `python scripts/freelance.py move` reports, and with
+`--write` moves into the lane, any Upwork alert the inbox turned into an
+ordinary role before the lane existed: a row with no lane, not added by hand,
+whose link is an Upwork job. It is safe to run twice. A moved row keeps its
+score as a record of what was spent. It loses its company and its role key and
+takes the lane's source, client and place, and the lane's own key, so its link
+can still be added by hand as a role. The inbox's extractor filed the client's
+country as the role's place, so where the place on file is a country it is kept
+as the client's country. A stray Luke had dismissed is moved acknowledged, so
+it arrives in Closed and not back under New: the lane has no dismissal. A stray
+that is marked applied, or has an application on the board or a tailored CV, is
+left where it is and counted. Where two strays are the same Upwork job, or the
+lane already holds it, one row is the lane's and the others are left where they
+are and counted, for Luke to dismiss. A role Luke added by hand with Upwork as
+its source stays exactly where it is. Without `--write` the database is opened
+read only, and the dry run counts what the write then does.
+
+**No noise.** No phone push and no digest line. A push only ever comes from a
+signal, and the lane writes none.
+
+This is a fifth first-open event. The first open of a database without the
+eight columns adds them, which takes the write lock for a moment. Open the
+database by hand between inbox runs, before `docker restart medtech-radar`, as
+the earlier deploys do. n8n reads the new scripts on its next run, with no
+change to any workflow: the inbox trigger has never filtered on a sender.
+Rolling back is not code only while Freelance rows are on file. The columns
+stay and old code ignores them, so old code reads every Freelance row as a role
+nobody has scored: `rescore.py` and `backfill_pay.py` would spend on them, the
+digest would list them under Needs review, and the forty-five day rule would
+retire them. Old code would also send each new alert to the extractor and the
+scorer. So on old code run neither script, and roll forward rather than back.
+`test/run_freelance_test.py` checks all of it, and
+`docs/box-checks-freelance-lane.md` holds the deploy.
 
 ## The renderer, and the one page to trust
 

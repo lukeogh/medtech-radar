@@ -756,6 +756,14 @@ OTHER_WRITERS = {
     ("scripts/applications.py", "clear_applied"),
     ("scripts/serve_dashboard.py", "set_lifecycle"),
     ("scripts/touch.py", "cmd_mark.flip_opportunity"),
+    # The Freelance lane's own rows (freelance.py): an Upwork alert stored
+    # unscored, its sightings, the owner's stamps on it and the one-off move.
+    # None writes a score column, and no scorer ever reaches a row with a lane.
+    ("scripts/freelance.py", "_store"),
+    ("scripts/freelance.py", "_see_again"),
+    ("scripts/freelance.py", "_keep"),
+    ("scripts/freelance.py", "act"),
+    ("scripts/freelance.py", "move_strays"),
     # auto_read, auto_read_at, auto_read_note: the automatic read's own record
     ("scripts/auto_read.py", "_claim"),
     ("scripts/auto_read.py", "_mark"),

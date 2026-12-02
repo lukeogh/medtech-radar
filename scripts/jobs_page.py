@@ -16,6 +16,11 @@ from the fragments below, so an action never reloads the page.
 Nothing is fetched or scored from here. An advert that has not been read says
 so and offers Prepare application, which is the page that reads it.
 
+Jobs has two tabs under its title since 2 Dec, Roles and Freelance. Roles is
+this module, the page as it was. Freelance is freelance_page.py, Upwork job
+alerts in a lighter lane of their own, on this page's frame and styles; the
+tabs, their counts and the memory of the one last chosen are drawn from there.
+
 The fragments, all GET and read only:
   /jobs/<id>?part=role   the role pane for one role, as JSON
   /jobs?part=queue       the queue and the counts, as JSON
@@ -57,6 +62,8 @@ GATES = (("sector", "Sector", "S"), ("cv", "CV match", "C"),
 BOARDS = {"linkedin-alert": "LinkedIn", "reed-alert": "Reed",
           "indeed-alert": "Indeed", "cvlibrary-alert": "CV-Library",
           "email-other": "Email alert",
+          # An Upwork job alert, kept in the Freelance lane (freelance.py).
+          "upwork-alert": "Upwork",
           # Roles added by hand, by the source chosen (hand_roles).
           **{hand_roles.SOURCE_PREFIX + k: w for k, w in hand_roles.SOURCES}}
 # An Unknown role says when it will expire once that is this close.
@@ -1638,7 +1645,9 @@ def queue_payload(model: dict, view: str, current_key: str | None,
     return {"html": queue_inner_html(model, view, current_key, reading_open),
             "stamp": model["stamp"], "new": model["new"],
             # How many open roles are left to rate, for the Show menu.
-            "unrated": model["totals"]["unrated"]}
+            "unrated": model["totals"]["unrated"],
+            # The open roles, for the count on the Roles tab.
+            "roles": sum(tier_totals(model).values())}
 
 
 def reading_payload(model: dict, current_key: str | None, view: str = "open") -> dict:
@@ -1694,8 +1703,10 @@ def render(data: dict, config: dict, db_label: str, selected: int | None = None,
     loc = parse_loc(",".join(loc)) if loc else ()
     if view == "applied" and selected is None and layout != "list":
         return 200, render_board(data, config, loc)
+    import freelance_page as flp
     layout = "list"
     model = build_model(data, loc=loc)
+    tabs = flp.tabs_html("roles", sum(tier_totals(model).values()), flp.new_count(data))
     status = 200
     face, where = (find_role(data, model, selected) if selected is not None
                    else (None, None))
@@ -1731,14 +1742,15 @@ def render(data: dict, config: dict, db_label: str, selected: int | None = None,
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{esc(title)}</title>
 <link rel="icon" href="{bd.FAVICON}">
-<style>{page_frame.FRAME_CSS}{page_frame.GROUPS_CSS}{page_frame.TITLES_CSS}{JOBS_CSS}{add_role_page.CSS}</style>
+<script>{flp.TABS_HEAD_SCRIPT}</script>
+<style>{page_frame.FRAME_CSS}{page_frame.GROUPS_CSS}{page_frame.TITLES_CSS}{JOBS_CSS}{flp.TABS_CSS}{add_role_page.CSS}</style>
 </head>
 <body>
-<div class="app" data-page="jobs" data-show="{view}" data-view="{"role" if face is not None else "list"}" data-state="{state_json}">
+<div class="app" data-page="jobs" data-tab="roles" data-show="{view}" data-view="{"role" if face is not None else "list"}" data-state="{state_json}">
 {SYMBOLS}
 {page_frame.appbar_html("jobs", bd.job_verdicts(data), "Jobs")}
 <div class="pagehead">
-<div class="ph-title">{page_frame.chip("jobs", "jobs")}<h1>Jobs</h1></div>
+<div class="ph-title">{page_frame.chip("jobs", "jobs")}<h1>Jobs</h1>{tabs}</div>
 <div class="ph-tools">
 <button type="button" class="btn btn-secondary list-toggle" id="list-toggle" aria-expanded="true" aria-controls="queue">Hide the list</button>
 <div class="arrivals" role="status"><button type="button" class="btn btn-secondary" id="arrivals" hidden></button></div>
@@ -1757,7 +1769,7 @@ def render(data: dict, config: dict, db_label: str, selected: int | None = None,
 <template id="no-selection">{no_selection_html(view)}</template>
 {add_role_page.dialog_with_data(config)}
 </div>
-<script>{bd.SCRIPT}{page_frame.FRAME_SCRIPT}{JOBS_SCRIPT}{add_role_page.SCRIPT}</script>
+<script>{bd.SCRIPT}{page_frame.FRAME_SCRIPT}{flp.TABS_SCRIPT}{JOBS_SCRIPT}{add_role_page.SCRIPT}</script>
 </body>
 </html>"""
     return status, page
@@ -1774,8 +1786,10 @@ def render_board(data: dict, config: dict, loc: tuple = ()) -> str:
     """The Applied view as a Board: the same header, the board for the queue
     and the role, and its own script. See board_page.py."""
     import board_page
+    import freelance_page as flp
     model = build_model(data, loc=loc)
     bmodel = board_page.board_model(data, loc=loc)
+    tabs = flp.tabs_html("roles", sum(tier_totals(model).values()), flp.new_count(data))
     state = {"view": "applied", "layout": "board", "loc": list(loc)}
     state_json = esc(json.dumps(state))
     return f"""<!doctype html>
@@ -1785,14 +1799,14 @@ def render_board(data: dict, config: dict, loc: tuple = ()) -> str:
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Applications board, Jobs, MedTech Radar</title>
 <link rel="icon" href="{bd.FAVICON}">
-<style>{page_frame.FRAME_CSS}{page_frame.GROUPS_CSS}{page_frame.TITLES_CSS}{JOBS_CSS}{board_page.BOARD_CSS}{add_role_page.CSS}</style>
+<style>{page_frame.FRAME_CSS}{page_frame.GROUPS_CSS}{page_frame.TITLES_CSS}{JOBS_CSS}{flp.TABS_CSS}{board_page.BOARD_CSS}{add_role_page.CSS}</style>
 </head>
 <body>
-<div class="app" data-page="jobs" data-show="applied" data-layout="board" data-state="{state_json}">
+<div class="app" data-page="jobs" data-tab="roles" data-show="applied" data-layout="board" data-state="{state_json}">
 {SYMBOLS}{board_page.SYMBOLS}
 {page_frame.appbar_html("jobs", bd.job_verdicts(data), "Jobs")}
 <div class="pagehead">
-<div class="ph-title">{page_frame.chip("jobs", "jobs")}<h1>Jobs</h1></div>
+<div class="ph-title">{page_frame.chip("jobs", "jobs")}<h1>Jobs</h1>{tabs}</div>
 <div class="ph-tools">
 {chips_html(loc)}
 {show_menu_html(model, "applied")}
@@ -1808,7 +1822,7 @@ def render_board(data: dict, config: dict, loc: tuple = ()) -> str:
 <p class="toast" id="toast" role="status" aria-live="polite"></p>
 {add_role_page.dialog_with_data(config)}
 </div>
-<script>{bd.SCRIPT}{page_frame.FRAME_SCRIPT}{board_page.BOARD_SCRIPT}{add_role_page.SCRIPT}</script>
+<script>{bd.SCRIPT}{page_frame.FRAME_SCRIPT}{flp.TABS_SCRIPT}{board_page.BOARD_SCRIPT}{add_role_page.SCRIPT}</script>
 </body>
 </html>"""
 
@@ -2312,6 +2326,8 @@ JOBS_SCRIPT = """
       queue.scrollTop = top;
       var left = document.querySelector('[data-unrated-count]');
       if (left && typeof j.unrated === 'number') left.textContent = j.unrated;
+      var tab = document.querySelector('[data-tab-count="roles"]');
+      if (tab && typeof j.roles === 'number') tab.textContent = j.roles;
       stamp = j.stamp;
       arrivals.hidden = true;
       if (current) markCurrent(current.key, false);

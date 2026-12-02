@@ -227,6 +227,7 @@ def version_counts(conn) -> dict:
             "SELECT cv_version, COUNT(*) FROM opportunities WHERE tier IS NOT NULL"
             " AND closed_at IS NULL AND dismissed_at IS NULL AND expired_at IS NULL"
             " AND cv_version IS NOT NULL AND " + radar_common.NOT_APPLIED_SQL
+            + " AND " + radar_common.not_lane_sql(conn)
             + " GROUP BY cv_version")}
     except sqlite3.Error:
         return {}
@@ -411,11 +412,13 @@ def save_preferences(body, config: dict, db_path: Path) -> dict:
             " AND (cv_match IS NOT NULL OR combined IS NOT NULL)"
             " AND acknowledged_at IS NULL"
             " AND closed_at IS NULL AND dismissed_at IS NULL AND expired_at IS NULL"
-            " AND " + radar_common.NOT_APPLIED_SQL).fetchone()[0]
+            " AND " + radar_common.NOT_APPLIED_SQL
+            + " AND " + radar_common.not_lane_sql(conn)).fetchone()[0]
         applied = conn.execute(
             "SELECT COUNT(*) FROM opportunities WHERE tier IS NOT NULL"
             " AND closed_at IS NULL AND dismissed_at IS NULL AND expired_at IS NULL"
-            " AND " + radar_common.APPLIED_SQL).fetchone()[0]
+            " AND " + radar_common.APPLIED_SQL
+            + " AND " + radar_common.not_lane_sql(conn)).fetchone()[0]
         ungated_cost = rescore_cost(conn, ungated) if ungated else None
     except sqlite3.OperationalError as err:
         try:

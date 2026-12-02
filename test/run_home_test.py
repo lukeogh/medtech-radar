@@ -982,9 +982,10 @@ def page_checks(tmp: Path) -> None:
     body = html.split("<body>", 1)[1]
     check(body.count("<h1") == 1 and 'id="welcome-h"' in body, "one h1, the greeting")
     figs = re.findall(r'id="figure-(\w+)"', body)
-    check(figs == ["urgent", "top", "question", "threads", "apps"]
-          and 'class="ht-figs ht-figs-5"' in body and 'id="group-threads"' not in body,
-          f"five figures, company follow-ups due fourth, and no group for them with none due ({figs})")
+    check(figs == ["urgent", "top", "question", "freelance", "threads", "apps"]
+          and 'class="ht-figs ht-figs-6"' in body and 'id="group-threads"' not in body,
+          f"six tiles: the five with one figure, in their order, and Freelance (2 Dec) after the Jobs "
+          f"group's two, with no group for company follow-ups with none due ({figs})")
     check(re.search(r'class="ht-figlink glow-tile g-apps is-zero" id="figure-threads"', body) is not None
           and re.search(r'class="ht-figlink glow-tile g-jobs" id="figure-top"', body) is not None
           and ".glow-tile.is-zero{" in hp.HOME_CSS

@@ -44,6 +44,8 @@ the same commit as the change that moved them:
 | role-top, role-question, role-reading, role-filtered, role-applied | `/jobs/<id>`, one role pane per tier, and an applied role |
 | role-rated | `/jobs/<id>`, the one role the sample rates, placed wrong, with its saved rating |
 | prepare | `/prepare/<id>`, the top role with the stored advert |
+| jobs-freelance | `/jobs?tab=freelance`, the Freelance tab, a row in each of its four groups |
+| freelance-new, freelance-applied, freelance-closed, freelance-unread | `/jobs/<id>?tab=freelance`, one Upwork alert's pane: a New one (a fixed price, its title clipped), one marked applied (hourly, with skill tags), one closed by its fourteen days (in pounds) and one the reader could not follow |
 | insights | `/insights` |
 | insights-story | `/insights/story/<id>`, the first story the front page links |
 | watchlist | `/watchlist` |

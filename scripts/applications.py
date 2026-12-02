@@ -165,8 +165,10 @@ def sync(conn, now: str | None = None) -> int:
         return 0
     have = {r[0] for r in conn.execute("SELECT role_ref FROM applications")}
     applied: dict = {}
+    # An applied Freelance alert is never on the board (freelance.py).
     for r in conn.execute("SELECT id, role_key, applied_at FROM opportunities"
-                          " WHERE applied_at IS NOT NULL ORDER BY applied_at, id"):
+                          " WHERE applied_at IS NOT NULL AND " + rc.NOT_LANE_SQL
+                          + " ORDER BY applied_at, id"):
         applied.setdefault(role_ref(r), r)
     saved = [r for r in conn.execute(
         "SELECT role_ref, opportunity_id, saved_at FROM tailored_cvs"
@@ -274,7 +276,8 @@ def stamp_applied(conn, item_id: int, role_key, now: str | None = None) -> int:
         " AND saved_text IS NOT NULL)"
         " WHERE id = ? AND acknowledged_at IS NULL"
         " AND closed_at IS NULL AND dismissed_at IS NULL"
-        " AND expired_at IS NULL AND " + rc.NOT_APPLIED_SQL,
+        " AND expired_at IS NULL AND " + rc.NOT_APPLIED_SQL
+        + " AND " + rc.NOT_LANE_SQL,
         (now or rc.now_iso(), role_ref(target), item_id))
     if cur.rowcount:
         # Acting on a role is reading it (the Jobs page's New).

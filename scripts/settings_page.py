@@ -2,7 +2,9 @@
 """The Settings page: /settings (owner, 18 Nov).
 
 What the CV page's Preferences tab held, on a page of its own: the scoring
-lines (the pay floors and the CV match marks, saved and re-sorted in code),
+lines (the pay floors and the CV match marks, saved and re-sorted in code,
+and under them the Freelance keywords, as chips, which sort the Freelance
+tab's alerts each time it is drawn),
 the location and sector words (saved, then the paid rescore offered with its
 count and cost first), the title and keywords as chips edited in a dialog,
 and the first name Home greets by. Every save goes through the routes it
@@ -90,6 +92,21 @@ def chips_row(key: str, label: str, values: list[str], edit: str) -> str:
             f'<ul class="chips" aria-labelledby="tk-{key}">{chips}</ul></div>')
 
 
+def freelance_group(config: dict) -> str:
+    """Freelance keywords, a further group of the Scoring card (owner's brief,
+    2 Dec): the keywords that say which Upwork job alerts are New on the
+    Freelance tab, as chips, edited in the chips' dialog and saved as the one
+    comma-separated freelance_keywords line. The list shown is the one in
+    force, the starting list where the file has no line yet. Nothing is
+    re-scored: the tab sorts its alerts by the list each time it is drawn."""
+    words = radar_common.read_freelance_prefs(config)["keywords"]
+    return ('<div class="group fl-keys">'
+            + chips_row("freelance_keywords", "Freelance keywords", words,
+                        "Edit Freelance keywords")
+            + f'<input type="hidden" id="pref-freelance_keywords" value="{esc(", ".join(words))}">'
+            + '</div>')
+
+
 PEN = ('<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">'
        '<path d="M3 13l1-3 6.5-6.5 2 2L6 12z" stroke="currentColor" stroke-width="1.4" fill="none"/></svg>')
 CLOSE = ('<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">'
@@ -122,7 +139,9 @@ def body_html(config: dict, prefs: dict) -> str:
 </fieldset>
 <div class="form-foot"><button type="submit" class="btn btn-solid" id="prefs-save"{lock}>Save and re-sort</button></div>
 <p class="say" id="prefs-say" aria-live="polite"></p>
-</form>"""
+</form>
+<hr class="rule">
+{freelance_group(config)}"""
 
     def prose(key: str, label: str) -> str:
         value = prefs.get(key) or ""
@@ -269,7 +288,10 @@ CHIPS_JS = r"""
     keywords: { head: 'Edit keywords', label: 'Your keywords', hint: 'Add a keyword', many: true,
                 limit: "That's the limit. Remove one to add another." },
     target_title: { head: 'Edit title', label: 'Your titles', hint: 'Add a title', many: false,
-                    limit: "That's the limit. Shorten it to save." }
+                    limit: "That's the limit. Shorten it to save." },
+    freelance_keywords: { head: 'Edit Freelance keywords', label: 'Your Freelance keywords',
+                          hint: 'Add a keyword', many: true,
+                          limit: "That's the limit. Remove one to add another." }
   };
   var pills = document.getElementById('chips-pills');
   var input = document.getElementById('chips-in');

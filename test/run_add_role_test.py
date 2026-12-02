@@ -85,8 +85,9 @@ def storage_checks() -> None:
             "  -- collected row. Set in code, never by a model (hand_roles).\n"
             "  added_at          TEXT,\n"
             "  hand_type         TEXT,             -- contract | permanent | fixed-price\n"
-            "  upwork_fee        REAL              -- the fee Upwork takes, a percentage, Upwork roles only\n",
-            "  engagement_note   TEXT\n")
+            "  upwork_fee        REAL,             -- the fee Upwork takes, a percentage, Upwork roles only\n",
+            # The Freelance lane's columns follow these three in the schema.
+            "  engagement_note   TEXT,             -- the phrase that decided it, \"fixed term\" and the like\n")
         check(old != schema, "the schema's opportunities table carries the three columns")
         conn = sqlite3.connect(db)
         conn.executescript(old)

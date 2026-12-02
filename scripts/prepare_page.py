@@ -142,7 +142,8 @@ def _lines_words(nums) -> str:
 def model(conn, item_id: int, config: dict, notices=None) -> dict | None:
     """Everything the page draws, read from the database. None for no role."""
     raw = conn.execute("SELECT * FROM opportunities WHERE id = ?", (item_id,)).fetchone()
-    if raw is None:
+    if raw is None or rc.in_lane(raw):
+        # No page for a Freelance alert: there is nothing to prepare.
         return None
     row = dict(raw)
     applied = rc.role_is_applied(conn, item_id)
