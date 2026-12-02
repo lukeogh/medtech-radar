@@ -2544,6 +2544,19 @@ def freshness_widget(data: dict, captions: bool = True, tag: str = "h4") -> str:
             f'<span class="li-age">'
             + (esc(_hours_ago(h)) if h is not None else "waiting")
             + "</span></li>")
+    # The Freelance lane's line (freelance.alert_watch): the date of the last
+    # Upwork alert, said as a fact, by the alert's own date. Amber once none
+    # has arrived for freelance_no_alert_days, and a hollow dot before the
+    # first. Upwork is no board in the registry: its alerts are not roles.
+    import freelance
+    watch = freelance.alert_watch(data.get("freelance") or [])
+    if watch["last"] is None:
+        upwork_light = ("grey", "waiting for the first alert")
+    elif watch["late"]:
+        upwork_light = ("amber", f"none for {watch['days']} days")
+    else:
+        upwork_light = ("green", "arriving")
+    fresh_items.append(f"<li>{_dot(*upwork_light)}{esc(watch['words'])}</li>")
     any_red_board = any(
         _board_light(_hours_since(last_by_source.get(s["id"])))[0] == "red"
         for s in registry)

@@ -339,13 +339,18 @@ def load_cv_text(config: dict) -> tuple[str, str]:
 
 
 def load_prefs_text(config: dict) -> tuple[str, str]:
-    """Preferences text plus a source label. Live copy first, template second."""
+    """Preferences text plus a source label. Live copy first, template second.
+
+    This is what the scorer is handed, the whole file but for the Freelance
+    lines (radar_common.without_freelance): they sort Upwork alerts on the
+    Freelance tab and say nothing of what Luke wants from a role."""
     prefs_rel = config.get("prefs_file", "config/profile/preferences.md")
     prefs = REPO_ROOT / prefs_rel
     if prefs.exists():
-        return prefs.read_text(encoding="utf-8"), prefs_rel
+        return radar_common.without_freelance(prefs.read_text(encoding="utf-8")), prefs_rel
     template = REPO_ROOT / "config" / "preferences.template.md"
-    return template.read_text(encoding="utf-8"), "config/preferences.template.md"
+    return (radar_common.without_freelance(template.read_text(encoding="utf-8")),
+            "config/preferences.template.md")
 
 
 def get_mock_fns():

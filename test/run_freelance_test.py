@@ -16,13 +16,14 @@ one that does not; the tab, the pane, Home's tile, Radar's health line and
 the Settings group; the one-off move; and a scan of every script's syntax for
 a statement that walks the roles without leaving the lane out.
 
-THE READER'S OWN CHECK FAILS ON PURPOSE until real alerts are on file. The
-reader was written with no real Upwork alert within reach (2 Dec 2026). The
-emails this runner feeds the lane are invented ones, in an invented layout
-(test/seed_freelance_sample.py): they show the plumbing works once an alert is
-read, and say nothing about whether the reader follows a real one. Real
-alerts, scrubbed, go in test/fixtures/upwork/ (its README says how), and
-real_fixture_checks then holds the reader to them.
+The reader is held to six real alerts, scrubbed, in test/fixtures/upwork/
+(its README says how one is made): real_fixture_checks reads each in its text
+part, as Outlook forwards it and n8n hands it over, and in its HTML part
+alone, compares both with what the owner read from the six himself, and sorts
+the six as of 2 Dec 2026. The other emails this runner feeds the lane are
+invented, in the real layout (test/seed_freelance_sample.py), and hold what no
+real alert on file shows: several jobs in one email, links behind Safe Links,
+a payment not verified, a price in pounds, an alert nothing can be read from.
 
 RADAR_MOCK=1, no model and no network: a connection to anything but this
 machine is refused and counted, and the count must be nought. The server runs
@@ -107,6 +108,7 @@ import read_first  # noqa: E402
 import regate_rates  # noqa: E402
 import rescore  # noqa: E402
 import score_item  # noqa: E402
+import make_upwork_fixture  # noqa: E402
 import serve_dashboard  # noqa: E402
 import settings_page  # noqa: E402
 import touch  # noqa: E402
@@ -392,7 +394,7 @@ def recognise_checks() -> None:
     got = {name: fl.recognise(getattr(sample, name)) for name in
            ("FORWARDED", "SEVERAL", "HTML_ONLY", "UNREADABLE", "DIGEST", "MEMBERSHIP", "OTHER_BOARD")}
     check(got["SEVERAL"] == "alert" and got["HTML_ONLY"] == "alert",
-          "an alert from Upwork is an alert: the subject says New job alert and the body holds a job link")
+          "an alert from Upwork is an alert: the subject says New job alert and the sender is Upwork's")
     check(got["FORWARDED"] == "alert",
           "so is one forwarded and wrapped by another mailbox, whose sender is not Upwork")
     other = dict(sample.FORWARDED, **{"from": "Somebody Else <someone@another.example>"})
@@ -401,96 +403,169 @@ def recognise_checks() -> None:
     source = (REPO_ROOT / "scripts" / "freelance.py").read_text(encoding="utf-8")
     check(not re.search(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", source),
           "and the code holds no email address at all, a forwarding mailbox's or an Upwork sender's")
+    # ---- the subject, and one of three (owner's follow-up, 2 Dec)
+    subject, stranger = "Fw: New job alert: a job", "Somebody Else <someone@another.example>"
+    by_sender = {"subject": subject, "from": sample.UPWORK, "body_text": "Words, and no link.\n"}
+    by_wrapper = {"subject": subject, "from": stranger,
+                  "body_text": "________________________________\n"
+                               "From: Upwork Notification <notices@sender.example>\n"
+                               "Sent: Tuesday, December 1, 2026 9:12 AM\n\nWords, and no link.\n"}
+    by_link = {"subject": subject, "from": stranger,
+               "body_text": "A job <https://www.upwork.com/jobs/~01000000000000d001>\n"}
+    check([fl.recognise(m) for m in (by_sender, by_wrapper, by_link)] == ["alert"] * 3,
+          "an alert needs the subject and one of three: an Upwork sender, a wrapper's From line that "
+          "names Upwork, or an Upwork job link")
+    check([fl.recognise(dict(m, subject="Something else")) for m in (by_sender, by_wrapper, by_link)]
+          == ["other"] * 3,
+          "the same three under another subject are other Upwork mail, which never becomes a role")
+    worded = {"subject": "Fw: New job alert", "from": stranger, "date": "",
+              "body_text": "New jobs on Upwork match your saved search. Open the app to see them, or go to "
+                           "https://www.upwork.com/nx/find-work/ or https://click.email.upwork.com/ls/click?upn=abc\n"}
+    check(fl.recognise(worded) is None and got["OTHER_BOARD"] is None
+          and "upwork" in sample.OTHER_BOARD["body_text"].lower(),
+          "the word Upwork in a body is not enough, nor a link to Upwork that is no job's: another "
+          "board's alert that mentions Upwork stays on the ordinary path")
     check(got["UNREADABLE"] == "alert",
           "an alert from Upwork with no job link in it is still known as an alert, so it is not dropped")
-    tracked = {"subject": "Fw: New job alert", "from": "Somebody Else <someone@another.example>",
-               "date": "", "body_text": "A new job for you\n"
-                                        "See it: https://click.email.upwork.com/ls/click?upn=abc\n"}
-    check(fl.recognise(tracked) == "alert",
-          "nor is one whose links are Upwork's but name no job, forwarded with no sender shown: "
-          "it is kept unread, and never sent to be scored")
-    worded = {"subject": "Fw: New job alert", "from": "Somebody Else <someone@another.example>",
-              "date": "", "body_text": "New jobs on Upwork match your saved search. Open the app to see them.\n"}
-    check(fl.recognise(worded) == "alert"
-          and fl.read_alert(worded, "2026-12-02T10:00:00Z")["jobs"] == [{"fault": fl.FAULT_NO_LINK}]
-          and fl.recognise(dict(worded, body_text="New jobs match your saved search.\n")) is None,
-          "nor one that says New job alert and names Upwork only in its words, with no link and no "
-          "sender shown; the same mail that never says Upwork is not Upwork's")
     check(got["DIGEST"] == "other" and got["MEMBERSHIP"] == "other",
           "other Upwork mail, a digest or a membership notice, is known as Upwork's and is no alert")
     linkedin = {"subject": "30+ new jobs for quality director",
                 "from": "LinkedIn <jobalerts-noreply@linkedin.example>",
                 "body_text": "Quality Director https://www.linkedin.com/comm/jobs/view/123"}
-    check(got["OTHER_BOARD"] is None and fl.recognise(linkedin) is None and fl.recognise({}) is None
-          and fl.recognise(None) is None,
-          "mail that is not Upwork's, a board whose subject also says New job alert among it, is neither")
+    check(fl.recognise(linkedin) is None and fl.recognise({}) is None and fl.recognise(None) is None,
+          "mail that is not Upwork's is neither")
 
 
-# ------------------------------------------------------------ the reader, on invented layouts
+# ------------------------------------------------------------ the reader, on invented emails
 
 def plumbing_reader_checks() -> None:
-    """What the reader makes of the invented alerts. These hold the plumbing
-    to something, and are no evidence about a real alert's layout."""
+    """What the reader makes of the invented alerts, which are in the real
+    layout and hold what no real alert on file shows: several jobs in one
+    email, links behind Safe Links, a payment not verified, a price in pounds.
+    The six real alerts are real_fixture_checks' business."""
     now = "2026-11-13T09:00:00Z"
     one = fl.read_alert(sample.FORWARDED, now)
     job = one["jobs"][0] if one["jobs"] else {}
     check(len(one["jobs"]) == 1 and job.get("title") == "IEC 62304 software documentation for a Class II infusion pump"
           and job.get("link") == "https://www.upwork.com/jobs/~021000000000000001"
           and job.get("job_id") == "021000000000000001",
-          "invented layout: one job in a forwarded, wrapped copy, its link recovered from Safe Links")
+          "one job in a forwarded copy whose every link is behind Safe Links: the link is recovered "
+          "from the wrapper, and the title is the body's, which the subject clips sooner")
     check((job.get("pay_currency"), job.get("pay_period"), job.get("pay_min"), job.get("pay_max"))
-          == ("USD", "hour", 60.0, 90.0) and job.get("pay_text") == "Hourly: $60.00-$90.00",
-          f"invented layout: hourly, the range and its currency, and the words as written ({job.get('pay_text')})")
+          == ("USD", "hour", 60.0, 90.0) and job.get("pay_text") == "Hourly • $60.00 - $90.00",
+          f"hourly, the range and its currency, and the words as written ({job.get('pay_text')})")
     check(job.get("client") == {"payment_verified": True, "rating": "4.9", "spend": "$10K+",
                                 "country": "United States"}
           and job.get("skills") == ["IEC 62304", "Medical Device", "ISO 13485"],
-          f"invented layout: the client facts shown and the skill tags ({job.get('client')}, {job.get('skills')})")
+          f"the client facts shown, and the skill tags from links that are wrapped too ({job.get('client')}, "
+          f"{job.get('skills')})")
     check(str(job.get("snippet", "")).startswith("We need an experienced consultant")
-          and str(job.get("snippet", "")).endswith("software development plan and..."),
-          "invented layout: the snippet as written and as clipped")
+          and str(job.get("snippet", "")).endswith("software development plan and…"),
+          "the description as written and as clipped, without the word more or the footer under it")
     check(one["alert_at"] == "2026-11-11T16:05:00Z",
-          f"invented layout: the alert's date is the wrapper's date for the original ({one['alert_at']})")
+          f"the alert's own date is the wrapper's Sent line for the original ({one['alert_at']})")
     several = fl.read_alert(sample.SEVERAL, now)
     titles = [j.get("title") for j in several["jobs"]]
-    check(titles == ["QMS consultant to prepare a wearable maker for its ISO 13485 stage one au...",
+    check(titles == ["QMS consultant to prepare a wearable maker for its ISO 13485 stage one au…",
                      "Logo designer for a coffee shop", "Design controls lead for an IVD analyser"],
-          f"invented layout: three jobs in one email, in its order ({titles})")
-    check(titles[:1] == ["QMS consultant to prepare a wearable maker for its ISO 13485 stage one au..."],
+          f"three jobs in one email, in its order, a block a job ({titles})")
+    check(titles[:1] == ["QMS consultant to prepare a wearable maker for its ISO 13485 stage one au…"],
           "a title the email clips is kept clipped, and is not completed from the link")
     fixed = several["jobs"][0] if several["jobs"] else {}
     check((fixed.get("pay_currency"), fixed.get("pay_period"), fixed.get("pay_min"), fixed.get("pay_max"))
           == ("USD", "fixed", 1000.0, 1000.0)
-          and fixed.get("client") == {"payment_verified": False, "country": "Germany"},
-          f"invented layout: a fixed price, and a client whose payment is not verified ({fixed.get('client')})")
+          and fixed.get("client") == {"payment_verified": False, "spend": "$400", "country": "Germany"},
+          f"a fixed price, and a client whose payment is not verified ({fixed.get('client')})")
     check([j.get("job_id") for j in several["jobs"]]
           == ["01000000000000a002", "01000000000000a003", "01000000000000a004"]
           and several["jobs"][1].get("client", {}).get("country") == "United Kingdom"
-          and several["jobs"][2].get("skills") == ["Design Controls", "IVD", "Risk Management"],
-          "invented layout: each job keeps its own id, client and skills, none another's")
+          and several["jobs"][1].get("skills") == ["Logo Design", "Brand Identity"]
+          and several["jobs"][2].get("skills") == ["Design Controls", "IVD", "Risk Management"]
+          and several["jobs"][2].get("client") == {"payment_verified": True, "spend": "$50K+",
+                                                    "country": "Ireland"}
+          and [str(j.get("snippet"))[:9] for j in several["jobs"]] == ["Looking f", "A fresh l", "We are lo"],
+          "each job keeps its own id, pay, description, tags and client, none another's, and a count "
+          "of tags not shown (+3) is no tag")
     html = fl.read_alert(sample.HTML_ONLY, now)
     hjob = html["jobs"][0] if html["jobs"] else {}
     check(len(html["jobs"]) == 1 and hjob.get("title") == "SaMD regulatory strategy, FDA and MDR"
           and (hjob.get("pay_currency"), hjob.get("pay_period"), hjob.get("pay_min")) == ("GBP", "fixed", 4000.0)
-          and hjob.get("client", {}).get("spend") == "£20K+",
-          f"invented layout: an email with only an HTML part is read from its links and words ({hjob.get('title')})")
+          and hjob.get("client") == {"payment_verified": True, "rating": "4.8", "spend": "£20K+",
+                                     "country": "United Kingdom"}
+          and hjob.get("skills") == ["SaMD", "FDA", "MDR"]
+          and str(hjob.get("snippet")).endswith("to define the…"),
+          f"an email with only an HTML part, its words broken over lines of source, is read the same "
+          f"way ({hjob.get('title')}, {hjob.get('client')})")
+    flat = fl.body_text(sample.HTML_ONLY)
+    check("[stars]" in flat and "[verified]" in flat and "tracking.scrubbed.example" not in flat
+          and "upwork-white-logo" not in flat,
+          "an image is read as its alt text, and no image's address is kept or asked for")
     bad = fl.read_alert(sample.UNREADABLE, now)
     check(bad["jobs"] == [{"fault": fl.FAULT_NO_LINK}] and bad["subject"] == "New job alert: 3 jobs for you",
           "an alert with no job link gives one job with the fault said, under its subject line")
-    last = {"subject": "New job alert", "from": sample.UPWORK, "date": "",
-            "body_text": "A first job title here\nHourly: $50-$60\nSome words about the first job that run on for a while...\n"
-                         "View job <https://www.upwork.com/jobs/~01000000000000b001>\n\n"
-                         "A second job title here\nBudget: $300\nWords about the second job, which also run on for a while...\n"
-                         "View job <https://www.upwork.com/jobs/~01000000000000b002>\n"}
-    read = fl.read_alert(last, now)
-    check([(j.get("title"), j.get("pay_period")) for j in read["jobs"]]
-          == [("A first job title here", "hour"), ("A second job title here", "fixed")],
-          "invented layout: where the link closes each job, each title and pay stays with its own job")
-    untitled = {"subject": "New job alert", "from": sample.UPWORK, "date": "",
-                "body_text": "https://www.upwork.com/jobs/~01000000000000b003\n"}
-    read = fl.read_alert(untitled, now)
+    # ---- the title: the longer of the subject's and the body's (owner's follow-up, 2 Dec)
+    long_subject = " Fw: New job alert: Internal Auditor – ISO 13485 &amp; IVDR (Software as a..."
+    check(fl.subject_title(long_subject) == "Internal Auditor – ISO 13485 & IVDR (Software as a..."
+          and fl.subject_title("RE: FW: new job alert") == "" and fl.subject_title("Your weekly digest") == "",
+          "a subject gives the title it carries, unescaped, after whatever a forward put before it")
+    check(fl.best_title("Internal Auditor – ISO 13485 & IVDR (Software a…", fl.subject_title(long_subject))
+          == "Internal Auditor – ISO 13485 & IVDR (Software as a..."
+          and fl.best_title("A full title in the body", "A full title in the bo...") == "A full title in the body"
+          and fl.best_title("A job title", "Another job entirely...") == "A job title"
+          and fl.best_title("IVDR &amp; MDSAP", "") == "IVDR & MDSAP",
+          "the title is the longer of the two where they are one title clipped at two places, its "
+          "clip mark kept, and a subject that names another job changes nothing")
+    named = {"subject": "Fw: New job alert: Named only in the subject", "from": sample.UPWORK, "date": "",
+             "body_text": "https://www.upwork.com/jobs/~01000000000000b003\n"}
+    read = fl.read_alert(named, now)
+    check(len(read["jobs"]) == 1 and read["jobs"][0].get("title") == "Named only in the subject"
+          and "fault" not in read["jobs"][0],
+          "a single job whose body gives no title takes the subject's")
+    read = fl.read_alert(dict(named, subject="Fw: New job alert"), now)
     check(len(read["jobs"]) == 1 and read["jobs"][0].get("fault") == fl.FAULT_NO_TITLE
           and read["jobs"][0].get("link") == "https://www.upwork.com/jobs/~01000000000000b003",
-          "a job link with no title beside it is kept with its link and the fault said")
+          "a job link with no title in the body or the subject is kept with its link and the fault said")
+    # ---- a rate the client did not set
+    for words in ("Hourly  •  $0.00 - $0.00", "Fixed-price  •  $0.00", "Hourly: $0"):
+        pay = fl.read_pay(words)
+        check(pay.get("rate_not_set") is True and pay.get("pay_min") is None and pay.get("pay_max") is None
+              and pay.get("pay_text") is None and pay.get("pay_period") in ("hour", "fixed"),
+              f"a rate of nought is a rate the client did not set, and no nought is kept ({words})")
+    unset = {"lane": "freelance", "pay_currency": "USD", "pay_period": "hour", "pay_min": None,
+             "pay_max": None, "salary_rate": None}
+    old = dict(unset, pay_currency="", pay_period="", salary_rate="$0.00 - $0.00")
+    check(fl.money_words(unset) == "Rate not set" == fl.money_words(old)
+          and fl.money_of(unset, CONFIG) == {"written": "", "about": "", "check": False, "text": "Rate not set"}
+          and fl.money_of(old, CONFIG)["text"] == "Rate not set"
+          and fl.money_words(dict(unset, pay_period=None)) == ""
+          and fl.money_words(dict(unset, pay_min=40.0, pay_max=60.0)) == "$40 to $60 an hour",
+          "it reads Rate not set, with no conversion and no pounds, on a row the reader made and on "
+          "one the old path left its noughts on, and a row with no pay line at all says nothing")
+    check(fl.read_pay("Hourly  •  $0.00 - $55.00").get("pay_min") == 55.0,
+          "a nought beside a real figure is left out, and the figure is the pay")
+    # ---- the client's line
+    facts = fl.read_client(["Payment verified", "[verified]", "  •", "[stars]", "4.99  •  $36K spent  •  GBR"])
+    check(facts == {"payment_verified": True, "rating": "4.99", "spend": "$36K", "country": "GBR"},
+          f"the rating is the first figure on the line under [stars], and the country its last part ({facts})")
+    check(fl.read_client(["[stars]", "5.0  •  $3K spent  •  Bosnia and Herzegovina"]).get("country")
+          == "Bosnia and Herzegovina"
+          and fl.read_client(["[stars]", "4.2  •  $900 spent  •  Wakanda"]).get("country") == "Wakanda"
+          and not hasattr(fl, "COUNTRIES"),
+          "the country is taken as the line writes it, whatever it is: no list of countries is kept")
+    check(fl.read_client(["[stars]", "4.5"]) == {"rating": "4.5"}
+          and fl.read_client(["[stars]", "$2K spent  •  Ireland"]) == {"spend": "$2K", "country": "Ireland"}
+          and fl.read_client(["We spent $40K spent on this last year and rate it 4.5 of 5 " + "x" * 60]) == {},
+          "a line with only some of the three gives those, and a description that names a figure is not read for them")
+    # ---- the tags
+    search = "https://www.upwork.com/nx/search/jobs/?frkscc=scrubbed0005"
+    check(fl.read_skills([f"Medical Device<{search}> Regulatory Compliance<{search}> +2<{search}>"])
+          == ["Medical Device", "Regulatory Compliance"]
+          and fl.read_skills([f"Medical Device <{search}>  Technical  Writing <{search}> "])
+          == ["Medical Device", "Technical Writing"]
+          and fl.read_skills([f"More<https://www.upwork.com/jobs/~01000000000000b009> Tag<{search}>"]) == []
+          and fl.read_skills(["Skills: IVD, QMS"]) == ["IVD", "QMS"],
+          "the tags are the words before each search link on the line that is only such links, and "
+          "+2 is a count and no tag")
     check(fl.read_pay("Hourly: $60.00-$90.00")["pay_max"] == 90.0
           and fl.read_pay("$45.00/hr")["pay_period"] == "hour"
           and fl.read_pay("Fixed-price: €1.5K")["pay_min"] == 1500.0
@@ -517,6 +592,189 @@ def plumbing_reader_checks() -> None:
           and fl.read_pay("$60 to $90 an hour").get("pay_max") == 90.0
           and fl.read_pay("Hourly: $25.00 - $50.00").get("pay_max") == 50.0,
           "a range's second figure is read where it carries its sign, or stands against the first with a dash")
+
+
+# ------------------------------------------------------------ each thing by its place
+
+def place_checks() -> None:
+    """What a job's block shows is read by its place in the block and never by
+    its look alone, the subject's title goes to one job at most, the wrapper's
+    date is read as each mailbox writes it, and an email handed over in two
+    forms is read HTML first (the independent review of the follow-up, 2 Dec)."""
+    now = "2026-12-02T10:00:00Z"
+    link = "https://www.upwork.com/jobs/~01000000000000c0"
+    greeting = "Hi Alex,\nThis job was just posted and matches your alert settings.\n\n"
+    plain = ("We make a wearable monitor and need its technical file brought up to date before the "
+             "audit, and…")
+    facts = "4.8  •  $12K spent  •  Ireland"
+    client = {"payment_verified": True, "rating": "4.8", "spend": "$12K", "country": "Ireland"}
+
+    def mail(body: str, subject: str = "New job alert") -> dict:
+        return {"subject": subject, "from": sample.UPWORK, "date": "",
+                "body_text": greeting + body + sample.FOOTER}
+
+    def block(title: str, n: int, pay: str = "Hourly  •  $20.00 - $30.00", words: str = plain,
+              line: str = facts, tags=("QMS",)) -> str:
+        return sample.job_block(title, f"{link}{n:02d}", pay, words, tags, line)
+
+    def one(*args, **kwargs) -> dict:
+        jobs = fl.read_alert(mail(block(*args, **kwargs)), now)["jobs"]
+        return jobs[0] if len(jobs) == 1 else {}
+
+    # ---- the title is the words on the job's first link, whatever they look like
+    odd = ["QA/RA consultant, $60/hr, FDA 510k", "5 star technical writer for IFUs", "QA",
+           "Risk rating review for 3 Class II devices", "Budget: $500 for a gap analysis",
+           "Payment verified clients only: an ISO 13485 auditor"]
+    got = [one(title, n) for n, title in enumerate(odd, 1)]
+    check([job.get("title") for job in got] == odd,
+          "a title is the words on the job's first link by their place: one that reads like pay or "
+          f"like client facts, or is two letters long, is the title all the same ({[j.get('title') for j in got]})")
+    check(all((job.get("pay_period"), job.get("pay_min"), job.get("pay_max")) == ("hour", 20.0, 30.0)
+              and job.get("snippet") == plain and job.get("client") == client
+              and job.get("skills") == ["QMS"] for job in got),
+          "and the block under such a title is read as any other: its pay line, its description, its "
+          "tags and its client, with nothing taken from the greeting above it")
+    # ---- the pay is the line above the description, never a rate the description names
+    rated = ("The last freelancer was paid $40/hr and we would rather agree one price for the whole "
+             "technical file, which…")
+    job = one("Technical file update", 11, pay="Fixed-price  •  $1,000.00", words=rated)
+    check((job.get("pay_period"), job.get("pay_min"), job.get("pay_max"), job.get("pay_text"))
+          == ("fixed", 1000.0, 1000.0, "Fixed-price • $1,000.00") and job.get("snippet") == rated,
+          "a fixed price above a description that names an hourly rate is a fixed price "
+          f"({job.get('pay_period')}, {job.get('pay_text')})")
+    job = one("Technical file update", 12, pay="", words=rated)
+    check(job.get("title") == "Technical file update" and "pay_period" not in job
+          and job.get("snippet") == rated and job.get("client") == client,
+          "and a block with no pay line has no pay, whatever its description says")
+    # ---- the client's facts are under the description, on the line under [stars]
+    short = "Rated 4.2 of 5 by our last auditor, with $900 spent so far and…"
+    job = one("Internal audit follow-up", 13, words=short, line="5.0  •  $3K spent  •  GBR")
+    check(len(short) < 90 and job.get("snippet") == short
+          and job.get("client") == {"payment_verified": True, "rating": "5.0", "spend": "$3K", "country": "GBR"},
+          "a short description that names a rating and a sum spent is the description, and the "
+          f"client's facts are still the client's ({job.get('client')})")
+    check(fl.read_client(["Rated 4.2 of 5, $900 spent", "Payment verified", "[stars]",
+                          "5.0  •  $3K spent  •  GBR"])
+          == {"payment_verified": True, "rating": "5.0", "spend": "$3K", "country": "GBR"}
+          and fl.read_client(["[stars] 4.6  •  $7K spent  •  Canada"])
+          == {"rating": "4.6", "spend": "$7K", "country": "Canada"}
+          and fl.read_client(["Payment verified • 4.9 of 5 • $10K+ spent • United States"])
+          == {"payment_verified": True, "rating": "4.9", "spend": "$10K+", "country": "United States"},
+          "where a block has the [stars] image the line under it, or beside it, is the only one read "
+          "for the three, and a block without the image is read by what its short lines say")
+    # ---- the subject's title goes to one job at most
+    longer = "Regulatory consultant for a 510(k) submission, Class II wearable monitor"
+    subject = "Fw: New job alert: " + longer
+    two = fl.read_alert(mail(block("Regulatory consultant", 21) + block(longer[:50] + "…", 22), subject), now)
+    check([job.get("title") for job in two["jobs"]] == ["Regulatory consultant", longer],
+          "in an email of several jobs the subject's longer title goes to the job the body clips, "
+          "and a job whose whole title merely begins the same way keeps its own "
+          f"({[j.get('title') for j in two['jobs']]})")
+    twins = fl.read_alert(mail(block(longer[:40] + "…", 23) + block(longer[:50] + "…", 24), subject), now)
+    check([job.get("title") for job in twins["jobs"]] == [longer[:40] + "…", longer[:50] + "…"],
+          "where two clipped titles could both be the subject's, neither is given it on a guess")
+    alone = fl.read_alert(mail(block(longer[:50] + "…", 25), subject), now)
+    check([job.get("title") for job in alone["jobs"]] == [longer],
+          "and a single job the body clips still takes the subject's longer title")
+    # ---- the wrapper's date, as Gmail and Apple Mail write it
+    sender = "From: Upwork Notification <donotreply@upwork.example>\n"
+    gmail = ("---------- Forwarded message ---------\n" + sender
+             + "Date: {}\nSubject: New job alert: A job\nTo: <someone@another.example>\n")
+    apple = ("Begin forwarded message:\n\n" + sender
+             + "Subject: New job alert: A job\nDate: {}\nTo: someone@another.example\n")
+    wrappers = {
+        gmail.format("Tue, Oct 27, 2026 at 11:13 PM"): "2026-10-27T23:13:00Z",
+        gmail.format("Tue, Oct 27, 2026 at 11:13 PM"): "2026-10-27T23:13:00Z",
+        gmail.format("Tue, 27 Oct 2026 at 23:13"): "2026-10-27T23:13:00Z",
+        apple.format("27 October 2026 at 23:13:05 GMT"): "2026-10-27T23:13:05Z",
+        apple.format("27 August 2026 at 23:13:05 BST"): "2026-08-27T22:13:05Z",
+        apple.format("October 27, 2026 at 11:13:05 PM GMT+1"): "2026-10-27T22:13:05Z",
+        apple.format("October 27, 2026 at 11:13:05 PM EDT"): "2026-10-27T23:13:05Z",
+    }
+    dated = {}
+    for wrapper in wrappers:
+        email = {"subject": "Fwd: New job alert: A job", "from": "Somebody Else <someone@another.example>",
+                 "date": "Wed, 02 Dec 2026 09:30:00 +0000",
+                 "body_text": wrapper + f"\n\nA job<{link}31>\n"}
+        dated[wrapper] = fl.read_alert(email, now)["alert_at"]
+    check(dated == wrappers,
+          "the alert's own date is read from a Gmail or an Apple Mail wrapper too, in the forms a UK "
+          "and a US mailbox use: GMT and BST are known, and any other zone's time is read as UTC "
+          f"({sorted(set(dated.values()))})")
+    # ---- an email handed over in two forms is read HTML first
+    def page(title: str, url: str, pay: str, words: str, line: str) -> str:
+        return (f"<table><tr><td><h4><a href='{url}?link=title'>{title}</a></h4></td></tr>"
+                f"<tr><td>{pay}</td></tr><tr><td>{words} <a href='{url}?link=more'>more</a></td></tr>"
+                "<tr><td>Payment verified</td></tr><tr><td><img alt='stars' src='stars.png'></td></tr>"
+                f"<tr><td>{line}</td></tr><tr><td><a href='{url}'>View job details</a></td></tr></table>")
+
+    a, b, c, d = (f"{link}{n}" for n in (41, 42, 43, 44))
+    told = ("The design history file for our infusion pump has gaps the notified body found, and we "
+            "need them…")
+    html_a = page("Design history file remediation", a, "Hourly • $50.00 - $70.00", told,
+                  "4.7 • $2K spent • Spain")
+    base = {"subject": "New job alert", "from": sample.UPWORK, "date": ""}
+    # A text some tool made of the page, in a layout of its own: wrapped, the
+    # heading in capitals, each link in square brackets on a line to itself.
+    made = ("DESIGN HISTORY FILE REMEDIATION\n[" + a + "?link=title]\n\nHourly • $50.00 - $70.00\n\n"
+            "The design history file for our infusion pump has gaps the notified body\nfound, and we "
+            "need them… more\n[" + a + "?link=more]\n\nPayment verified\nstars [stars.png]\n"
+            "4.7 • $2K spent • Spain\nView job details [" + a + "]\n")
+    by_page = fl.read_alert(dict(base, body_html=html_a), now)
+    by_both = fl.read_alert(dict(base, body_html=html_a, body_text=made), now)
+    first = by_page["jobs"][0] if by_page["jobs"] else {}
+    check(by_both == by_page and len(by_page["jobs"]) == 1
+          and first.get("title") == "Design history file remediation" and first.get("snippet") == told
+          and (first.get("pay_min"), first.get("pay_max")) == (50.0, 70.0)
+          and first.get("client") == {"payment_verified": True, "rating": "4.7", "spend": "$2K",
+                                      "country": "Spain"},
+          "an email handed over with its HTML part and a text part both is read from the HTML, the "
+          f"alert as Upwork laid it out, whatever layout the text is in ({first.get('title')})")
+    check([text.strip() for text in fl.bodies({"body_text": "the text", "body_html": "<p>the page</p>"})]
+          == ["the page", "the text"]
+          and [text.strip() for text in fl.bodies({"body_text": "the text", "body_html": " "})] == ["the text"]
+          and fl.bodies({}) == [""],
+          "the bodies of an email are its HTML part and then its text part, each only where it has one")
+    cut = (html_a + f"<table><tr><td><h4><a href='{b}?link=title'>Usability file, as the page writes it"
+           "</a></h4></td></tr><tr><td>Fixed-pr")
+    text = (sample.job_block("Design history file remediation", a, "Hourly  •  $1.00 - $2.00",
+                             "Other words for the same job, which the page gave already, so these are not kept…",
+                             ("QMS",), "3.1  •  $1 spent  •  Portugal")
+            + sample.job_block("Usability file, as the text writes it", b, "Fixed-price  •  $900.00",
+                               "A summative usability evaluation needs writing up to IEC 62366 for a Class IIa device, and…",
+                               ("Usability",), "4.4  •  $6K spent  •  Norway")
+            + sample.job_block("Only the text holds this one", c, "Hourly  •  $30.00 - $40.00",
+                               "A third job the page was cut off before, which only the text part still holds in full, and…",
+                               (), "4.0  •  $1K spent  •  Chile"))
+    read = fl.read_alert(dict(base, body_html=cut, body_text=text), now)
+    jobs = read["jobs"] + [{}, {}, {}]
+    check(len(read["jobs"]) == 3
+          and [job.get("title") for job in read["jobs"]] == [
+              "Design history file remediation", "Usability file, as the page writes it",
+              "Only the text holds this one"]
+          and (jobs[0].get("pay_min"), jobs[0].get("client", {}).get("country"), jobs[0].get("snippet"))
+          == (50.0, "Spain", told) and jobs[0].get("skills") == ["QMS"],
+          "a page cut short loses nothing the text still holds: a job only the text has is read from "
+          "it, and nothing the page says of a job is replaced "
+          f"({[j.get('title') for j in read['jobs']]})")
+    check((jobs[1].get("pay_period"), jobs[1].get("pay_min")) == ("fixed", 900.0)
+          and jobs[1].get("client", {}).get("country") == "Norway"
+          and str(jobs[1].get("snippet", "")).startswith("A summative usability evaluation")
+          and jobs[1].get("skills") == ["Usability"] and "fault" not in jobs[1],
+          "and what the page did not get to say of a job, its pay, description, tags and client, is "
+          "taken from the text")
+    nameless = html_a + f"<p><a href='{d}'><img alt='' src='x.png'></a></p>"
+    text = sample.job_block("The job the page names only with a picture", d, "Hourly  •  $35.00 - $45.00",
+                            "A process validation protocol and report for a packaging line, to be written and…",
+                            (), "4.9  •  $8K spent  •  Denmark")
+    read = fl.read_alert(dict(base, body_html=nameless, body_text=text), now)
+    last = read["jobs"][-1] if read["jobs"] else {}
+    check(len(read["jobs"]) == 2 and last.get("title") == "The job the page names only with a picture"
+          and "fault" not in last and last.get("pay_min") == 35.0,
+          "a job the page gives no title for is read from the text, which does")
+    check(fl.recognise({"subject": "Fw: New job alert", "from": "Somebody Else <someone@another.example>",
+                        "date": "", "body_text": "Words, and no link.", "body_html": html_a}) == "alert",
+          "and an alert is known by a job link that only its HTML part holds")
 
 
 # ------------------------------------------------------------ mail written to be slow
@@ -553,6 +811,14 @@ def hostile_checks() -> None:
         "a Skills line of thousands of tags, on a line with forty jobs": words(
             "Skills: " + ",".join(chr(0x4e00 + n) for n in range(20000)) + " " + " ".join(
                 f"https://www.upwork.com/jobs/~01{n:016x}" for n in range(40))),
+        "a Skills line of thousands of tags": words(
+            f"A job title {job}\nSkills: " + ",".join(chr(0x4e00 + n) for n in range(25000))),
+        "a tag line of a thousand tags": words(f"A job title {job}\n" + " ".join(
+            f"T{n}<https://www.upwork.com/nx/search/jobs/?q={n}>" for n in range(1100))),
+        "a client line of a thousand bullets": words(
+            f"A job title {job}\n[stars]\n4.9" + " • x" * 20 + "\n[stars]\n" + "•" * 50000),
+        "forty jobs whose links share the same lines": words("\n".join(" ".join(
+            f"<https://www.upwork.com/jobs/~01{n:016x}?l={line}>" for n in range(40)) for line in range(25))),
     }
     slow = []
     for name, email in cases.items():
@@ -565,10 +831,20 @@ def hostile_checks() -> None:
     check(not slow, f"mail written to make the reader slow is read in a moment, each of {len(cases)} ({slow})")
     check(len(fl.read_alert(cases["a thousand job links"], "2026-12-02T10:00:00Z")["jobs"]) == fl.JOBS_MAX,
           "and an email of a thousand job links is read as far as the most one alert may hold")
-    tagged = fl.read_alert(cases["a Skills line of thousands of tags, on a line with forty jobs"],
-                           "2026-12-02T10:00:00Z")["jobs"]
-    check(len(tagged) == 40 and all(len(j["skills"]) == fl.SKILLS_MAX for j in tagged),
-          "a Skills line of thousands of tags gives each job the most tags one may hold, and no more")
+    tagged = [fl.read_alert(cases[name], "2026-12-02T10:00:00Z")["jobs"]
+              for name in ("a Skills line of thousands of tags", "a tag line of a thousand tags")]
+    check(all(len(jobs) == 1 and len(jobs[0]["skills"]) == fl.SKILLS_MAX for jobs in tagged),
+          "a line of thousands of tags gives a job the most tags one may hold, and no more")
+    read_lines: list[int] = []
+    real_client = fl.read_client
+    fl.read_client = lambda lines: (read_lines.append(len(lines)), real_client(lines))[1]
+    try:
+        shared = fl.read_alert(cases["forty jobs whose links share the same lines"], "2026-12-02T10:00:00Z")
+    finally:
+        fl.read_client = real_client
+    check(len(shared["jobs"]) == 40 and sum(read_lines) <= 25,
+          "no two jobs' blocks hold the same line, so an email is read once however its links are "
+          f"laid out ({sum(read_lines)} lines read of 25)")
     saved = fl.body_text
     fl.body_text = lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("the body was read"))
     try:
@@ -674,7 +950,7 @@ def failure_checks() -> None:
         third = fresh(tmp, "third.sqlite")
         link = "https://www.upwork.com/jobs/~01000000000000c009"
         with no_models():
-            first = run_inbox(third, {"subject": "New job alert: a bare link", "from": sample.UPWORK,
+            first = run_inbox(third, {"subject": "Fw: New job alert", "from": sample.UPWORK,
                                       "date": "", "body_text": link + "\n"})
             later = run_inbox(third, {
                 "subject": "New job alert", "from": sample.UPWORK, "date": "",
@@ -773,6 +1049,10 @@ def tab_checks() -> None:
               and queue.get("roles") == int(shown.group(1)) == board.get("roles"),
               f"the list and the board each send the open roles with every redraw, the figure on the Roles tab "
               f"({shown.group(1) if shown else None}, {queue.get('roles')}, {board.get('roles')})")
+    check("@media (max-width:767.98px){.app[data-tab=\"freelance\"]{grid-template-rows:var(--bar-h) auto 1fr}}"
+          in flp.FREELANCE_CSS,
+          "on a phone a short list leaves its spare height under the list, and the page head's lines "
+          "are not spread apart")
     mark = "[data-tab-count=\"roles\"]"
     check(mark in jp.JOBS_SCRIPT and "j.roles" in jp.JOBS_SCRIPT
           and mark in board_page.BOARD_SCRIPT and "j.roles" in board_page.BOARD_SCRIPT,
@@ -781,107 +1061,333 @@ def tab_checks() -> None:
 
 # ------------------------------------------------------------ the reader, on real alerts
 
-REAL_NEEDED = ("one job", "several jobs", "fixed", "hourly", "forwarded")
+REAL_NEEDED = ("one job", "fixed", "hourly", "rate not set", "forwarded", "clipped title", "tags",
+               "no tags")
 NO_REAL_FIXTURE = (
-    "ON PURPOSE: the reader is not checked against a real Upwork alert, because none is on file. "
-    "It was written without one within reach. Save the alerts as .eml files (in the Radar inbox, open the "
-    "message, the three-dot menu, Download message), run test/make_upwork_fixture.py on each, read what "
-    "it wrote, and commit the scrubbed files in test/fixtures/upwork/. See its README.md")
+    "the reader is not checked against a real Upwork alert, because none is on file. Save the alerts "
+    "as .eml files, run test/make_upwork_fixture.py on each, read what it wrote, and commit the "
+    "scrubbed files in test/fixtures/upwork/. See its README.md")
+# What the six say, as the owner read them himself (his follow-up of 2 Dec
+# 2026), in the order they were posted: the title, how it pays, the day it was
+# posted, the rating, the spend, the country and how many tags it shows.
+THE_SIX = (
+    ("IVDR & MDSAP Documentation Consultants", ("hour", 10.0, 15.0), "2026-10-27", "4.99", "$28K",
+     "United States", 0),
+    ("FDA Consultant for 510k Submission", ("hour", 20.0, 87.0), "2026-10-29", "4.99", "$36K", "GBR", 4),
+    ("UK Medical Device Regulatory Consultant – Second O...", None, "2026-10-31", "5.0", "$3K", "GBR", 2),
+    ("Internal Auditor – ISO 13485 & IVDR (Software as a...", ("hour", 40.0, 100.0), "2026-11-05", "5.0",
+     "$4K", "Finland", 1),
+    ("FDA 510(k) Regulatory Consultant", None, "2026-11-12", "4.99", "$44K", "United States", 1),
+    ("Medical Device Regulatory Consultant – Class II Re...", ("fixed", 1000.0, 1000.0), "2026-11-29",
+     "4.73", "$1K", "India", 4),
+)
+PINNED = "2026-12-02T12:00:00Z"
+_FIXTURE_ADDRESS = re.compile(r"[A-Za-z0-9._%+=-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
+
+
+def _fixtures() -> list:
+    out = []
+    for path in sorted(FIXTURES.glob("*.json")) if FIXTURES.is_dir() else []:
+        out.append((path.name, json.loads(path.read_text(encoding="utf-8"))))
+    return out
 
 
 def real_fixture_checks() -> None:
-    """The reader held to real alerts, scrubbed. Fails, on purpose, while
-    there are none, and while one's expected reading has not been confirmed
-    by eye against the email."""
-    files = sorted(FIXTURES.glob("*.json")) if FIXTURES.is_dir() else []
-    if not files:
-        check(False, NO_REAL_FIXTURE)
-        return
+    """The reader held to the real alerts, scrubbed: each in its text part, as
+    Outlook forwards it and n8n hands it over, and in its HTML part alone."""
+    fixtures = _fixtures()
+    check(len(fixtures) >= 6, f"real Upwork alerts, scrubbed, are on file ({len(fixtures)}). Where none is: "
+          + NO_REAL_FIXTURE)
     covered: set = set()
-    for path in files:
-        try:
-            fixture = json.loads(path.read_text(encoding="utf-8"))
-            email, expect = fixture["email"], fixture["expect"]
-        except (ValueError, KeyError) as err:
-            check(False, f"{path.name} is not a fixture this runner can read ({type(err).__name__})")
-            continue
-        body = json.dumps(email, ensure_ascii=False)
-        addresses = [a for a in re.findall(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", body)
-                     if not a.lower().endswith((".example", "@upwork.com", ".upwork.com"))]
-        check(not addresses, f"{path.name}: every email address is scrubbed ({sorted(set(addresses))[:3]})")
+    for name, fixture in fixtures:
+        email, expect, page = fixture["email"], fixture["expect"], fixture.get("html_part") or ""
+        whole = json.dumps(fixture, ensure_ascii=False)
+        # ---- nothing of the owner's, and nothing that tracks, is in a public file
+        addresses = sorted({a for a in _FIXTURE_ADDRESS.findall(whole)
+                            if not a.lower().endswith((".example", ".png"))})
+        ids = set(re.findall(r"~(0[0-9][0-9a-z]{6,40})", whole))
+        tokens = set(re.findall(r"frkscc=([A-Za-z0-9_-]+)", whole))
+        uids = set(re.findall(r"email_uid=([0-9]+)", whole))
+        pictures = re.findall(r"<img\b[^>]*\bsrc=\"([^\"]+)\"", page)
+        check(not addresses, f"{name}: every email address is an invented one ({addresses[:3]})")
+        check(bool(ids) and all(re.fullmatch(r"0[0-9]10{12,}[0-9]{3}", i) for i in ids)
+              and all(t.startswith("scrubbed") for t in tokens) and all(re.fullmatch(r"10+[0-9]{3}", u) for u in uids),
+              f"{name}: its job id and its tracking values are invented ones, of the lengths the real ones had "
+              f"({sorted(ids)}, {len(tokens)} values)")
+        check(sum(1 for src in pictures if "tracking.scrubbed.example" in src) == 1
+              and not any(re.search(r"[A-Za-z0-9_\-=%]{40,}", src) for src in pictures),
+              f"{name}: the tracking image's address is an invented one")
+        reasons = re.findall(r"You\s+received\s+this\s+email\s+because([^.]{0,200})\.",
+                             str(email.get("body_text")) + "\n" + page)
+        check(reasons == [" of your alert settings"] * 2,
+              f"{name}: the sentence at its foot that says why it was sent says nothing of anyone's "
+              f"account, in its text and in its HTML ({reasons})")
         check(fixture.get("confirmed") is True,
-              f"{path.name}: its expected reading has been confirmed by eye against the email "
+              f"{name}: its expected reading has been confirmed against the email "
               "(set \"confirmed\": true once it has)")
-        check(fl.recognise(email) == expect.get("kind"),
-              f"{path.name}: recognised as {expect.get('kind')!r} (got {fl.recognise(email)!r})")
-        if expect.get("kind") == "alert":
-            read = fl.read_alert(email, fixture.get("now") or "2026-12-31T00:00:00Z")
-            got = [{k: job.get(k) for k in want} for job, want in zip(read["jobs"], expect.get("jobs") or [])]
-            check(len(read["jobs"]) == len(expect.get("jobs") or []) and got == expect["jobs"],
-                  f"{path.name}: the reader gives what the email says ({got})")
+        # ---- as n8n hands it over: the text part
+        now = fixture.get("now") or PINNED
+        check(fl.recognise(email) == expect.get("kind") == "alert" and email.get("body_html") == ""
+              and len(email.get("body_text") or "") > 2500,
+              f"{name}: its text part is recognised as an alert")
+        read = fl.read_alert(email, now)
+        got = [{k: job.get(k) for k in want} for job, want in zip(read["jobs"], expect.get("jobs") or [])]
+        check(len(read["jobs"]) == len(expect.get("jobs") or []) == 1 and got == expect["jobs"]
+              and read["alert_at"] == expect.get("alert_at"),
+              f"{name}: the reader gives what the email says ({got[0].get('title') if got else None})")
+        # ---- the HTML part alone
+        alone = dict(email, body_text="", body_html=page)
+        again = fl.read_alert(alone, now)
+        keys = make_upwork_fixture.JOB_KEYS
+        check(fl.recognise(alone) == "alert" and again["alert_at"] == read["alert_at"]
+              and [{k: j.get(k) for k in keys} for j in again["jobs"]]
+              == [{k: j.get(k) for k in keys} for j in read["jobs"]],
+              f"{name}: its HTML part, read alone, gives the same fields")
+        # ---- both parts handed over together, the HTML read first
+        both = dict(email, body_html=page)
+        check(fl.recognise(both) == "alert" and fl.read_alert(both, now) == read,
+              f"{name}: handed over with its HTML part and its text part both, it reads the same")
+        job = read["jobs"][0] if read["jobs"] else {}
+        check("You received this email" not in str(job.get("snippet")) and "View job" not in str(job.get("snippet"))
+              and str(job.get("snippet")).endswith("…") and not str(job.get("snippet")).endswith("more"),
+              f"{name}: the description is the alert's own line, as clipped, and not the footer")
+        check(not any(tag.startswith("+") for tag in job.get("skills") or []),
+              f"{name}: a count of tags not shown is not a tag")
         covered |= set(fixture.get("covers") or [])
     missing = [need for need in REAL_NEEDED if need not in covered]
-    check(not missing, "the real alerts on file cover one job and several, fixed and hourly, and a "
-                       f"forwarded, wrapped copy (missing: {missing})")
+    check(not missing, "the real alerts on file cover a fixed price, an hourly rate, a rate not set, a "
+                       f"clipped title, tags and none, each forwarded by Outlook (missing: {missing})")
+    # ---- what the six say, against the owner's own reading of them
+    six = fixtures[:6]
+    for (name, fixture), (title, pay, posted, rating, spend, country, tags) in zip(six, THE_SIX):
+        job = fl.read_alert(fixture["email"], PINNED)["jobs"][0]
+        money = ((job.get("pay_period"), job.get("pay_min"), job.get("pay_max")) if pay
+                 else job.get("rate_not_set"))
+        check(job.get("title") == title and money == (pay or True)
+              and fl.read_alert(fixture["email"], PINNED)["alert_at"][:10] == posted
+              and job.get("client") == {"payment_verified": True, "rating": rating, "spend": spend,
+                                        "country": country}
+              and len(job.get("skills") or []) == tags,
+              f"{name}: {title}, as the owner read it")
+    # ---- the six, on 2 Dec 2026 (owner's follow-up, point 8)
+    set_prefs()
+    with tempfile.TemporaryDirectory() as tmp:
+        db = fresh(tmp)
+        conn = rc.get_db(db)
+        rc.begin_write(conn)
+        with no_models():
+            stored = [fl.ingest(conn, fixture["email"], PINNED, CONFIG) for _name, fixture in six]
+        conn.commit()
+        conn.close()
+        rows = rows_of(db)
+        prefs = rc.read_freelance_prefs(CONFIG)
+        model = fl.build_model(rows, prefs, PINNED)
+        check(len(rows) == 6 and all(out["new"] == 1 and not out["faults"] for out in stored)
+              and all(fl.keyword_hit(r, prefs["keywords"]) for r in rows),
+              "the six are six rows, each read whole, and all six match the keywords")
+        closed = model["groups"]["closed"]
+        check([r["title"] for r in model["groups"]["new"]] == [THE_SIX[5][0]]
+              and len(closed) == 5 and {r["_state"]["why"] for r in closed} == {"expired"}
+              and fl.counts(model) == {"new": 1, "applied": 0, "other": 0, "closed": 5},
+              "on 2 Dec 2026 number six is New, the other five are in Closed as expired, and nothing "
+              f"is under Other alerts ({fl.counts(model)})")
+        unset = [r for r in rows if fl.rate_not_set(r)]
+        check(sorted(r["title"] for r in unset) == sorted([THE_SIX[2][0], THE_SIX[4][0]])
+              and all(fl.money_words(r) == "Rate not set" for r in unset)
+              and all(fl.money_of(r, CONFIG) == {"written": "", "about": "", "check": False,
+                                                 "text": "Rate not set"} for r in unset),
+              "the two whose client set no rate read Rate not set, with no conversion")
+        watch = fl.alert_watch(rows, prefs, PINNED)
+        check(watch["words"] == "Last Upwork alert 29 Nov" and watch["late"] is False,
+              f"and Radar's health says {watch['words']}")
+        with serving(db) as port:
+            s, listing = get(port, "/jobs?tab=freelance")
+            panes = [get(port, f"/jobs/{r['id']}?tab=freelance")[1] for r in rows]
+        shown = text(listing) + " " + " ".join(text(pane[pane.index('<section class="role'):pane.index("</main>")])
+                                               for pane in panes)
+        noughts = re.findall(r"[$£€]\s?0(?:\.0+)?(?![\d.,])", shown)
+        check(s == 200 and shown.count("Rate not set") >= 4 and not noughts,
+              f"the tab says Rate not set on their rows and their money cards, and shows no nought "
+              f"anywhere ({noughts[:3]})")
+        check("GBR" in shown and "4.99" in shown and "$36K" in shown and "Reputation Management" in shown
+              and "Ashdown Diagnostics" in shown and "You received this email" not in shown,
+              "with the rating, the spend, the country as written, the tags and the description of each")
 
 
 # ------------------------------------------------------------ the fixture helper
 
 HELPER_EML = """From: Jo Example <jo@forwarder-mailbox.test>
 To: Radar Inbox <radar-inbox@some-mail.invalid>
-Subject: FW: New job alert
+Subject: Fw: New job alert: Risk file review for an IVD assay
 Date: Wed, 02 Dec 2026 09:30:00 +0000
 MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="part"
+
+--part
 Content-Type: text/plain; charset="utf-8"
 
 ________________________________
-From: Upwork <donotreply@upwork.com>
+From: donotreply=upwork.com@mg.upwork.com <donotreply=upwork.com@mg.upwork.com> on behalf of Upwork Notification <donotreply@upwork.com>
 Sent: Tuesday, December 1, 2026 9:12 AM
 To: Jo Example <jo@forwarder-mailbox.test>
-Subject: New job alert
+Subject: New job alert: Risk file review for an IVD assay
 
 Hi Jo,
+Posted
+Risk file review for an IVD assay<https://www.upwork.com/jobs/~022999999999999999999?link=title&email_uid=2999999999999999999&frkscc=SECRETTOKEN1>
+Fixed-price  •  $800.00
+Realname Devices needs the risk management file for its assay reviewed against ISO 14971 before the audit and… more<https://www.upwork.com/jobs/~022999999999999999999?link=more&frkscc=SECRETTOKEN2>
+Payment verified
+[verified]
+  •
+[stars]
+4.9  •  $5K spent  •  GBR
+View job details<https://www.upwork.com/jobs/~022999999999999999999?frkscc=SECRETTOKEN3>
+You received this email because of something this test made up about the reader. It runs to a second sentence. If you no longer want to get these alerts via email, you can manage your alert preferences<https://www.upwork.com/ab/notifications/?tab=job_alerts>.
 
-Risk file review for an IVD assay<https://eur03.safelinks.protection.outlook.com/?url=https%3A%2F%2Fwww.upwork.com%2Fjobs%2F~01000000000000aa01%3Ftrk%3DSECRETTOKEN123&data=05%7C02%7Cjo%40forwarder-mailbox.test%7Cabcdef&sdata=SECRETSDATA&reserved=0>
-Fixed-price: $800
-We need the risk management file for our assay reviewed against ISO 14971 before the audit and...
-Unsubscribe: https://www.upwork.com/ab/notifications/unsubscribe/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA?u=SECRETUSER
+--part
+Content-Type: text/html; charset="utf-8"
+
+<html><body><div>Hi Jo,</div>
+<h4><a href="https://www.upwork.com/jobs/~022999999999999999999?link=title&amp;email_uid=2999999999999999999&amp;frkscc=SECRETTOKEN1">Risk file review for an IVD assay</a></h4>
+<img alt="Upwork" src="https://www.upwork.com/s/emails/upwork-white-logo@2x.png">
+<img width="1" height="1" alt="" src="http://email.mg.upwork.com/o/eJwSECRETSECRETSECRETSECRETSECRETSECRETSECRETSECRETSECRET">
+<span>You received this email because of something this test made up about the reader. It runs to a second sentence. If you no longer
+ want to get these alerts via email, you can <a href="https://www.upwork.com/ab/notifications/?tab=job_alerts">
+manage your alert preferences</a>.</span>
+</body></html>
+--part--
 """
 
 
 def helper_checks() -> None:
     """test/make_upwork_fixture.py, which turns a saved alert into a fixture."""
-    import make_upwork_fixture as helper
+    helper = make_upwork_fixture
     with tempfile.TemporaryDirectory() as tmp:
         eml = Path(tmp) / "alert.eml"
         eml.write_text(HELPER_EML, encoding="utf-8", newline="\r\n")
+        args = [str(eml), "--name", "one-job-fixed", "--seq", "7", "--out", tmp,
+                "--scrub", "Jo Example=Alex Rennie", "--scrub", "Jo=Alex",
+                "--covers", "one job", "--covers", "fixed", "--covers", "forwarded"]
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            code = helper.main([str(eml), "--name", "one-job-fixed", "--out", tmp,
-                                "--scrub", "Jo Example=Alex Rennie", "--scrub", "Jo=Alex",
-                                "--scrub", "forwarder-mailbox=rennie-qa",
-                                "--covers", "one job", "--covers", "fixed", "--covers", "forwarded"])
+            code = helper.main(args + ["--scrub", "Realname Devices=Ashdown Diagnostics"])
         written = Path(tmp) / "one-job-fixed.json"
         fixture = json.loads(written.read_text(encoding="utf-8")) if written.exists() else {}
-        body = json.dumps(fixture.get("email", {}))
-        check(code == 0 and fixture.get("confirmed") is False
-              and fixture.get("covers") == ["fixed", "forwarded", "one job"],
-              "the fixture helper writes a fixture that is not yet confirmed, with what it covers")
+        body = json.dumps(fixture, ensure_ascii=False)
+        check(code == 0 and "STILL IN IT" not in out.getvalue() and fixture.get("confirmed") is False
+              and fixture.get("covers") == ["fixed", "forwarded", "one job"]
+              and fixture.get("email", {}).get("body_html") == "" and "<h4>" in fixture.get("html_part", ""),
+              "it writes a fixture that is not yet confirmed, with what it covers: the email as n8n "
+              "hands it over, and the HTML part beside it to be read alone")
         check("Jo Example" not in body and "jo@" not in body.lower() and "forwarder-mailbox" not in body
-              and "some-mail" not in body and "Alex Rennie" in body and "@scrubbed.example" in body
-              and "donotreply@upwork.com" in body,
-              "the owner's name and every address are scrubbed, and Upwork's own sender is kept")
-        check("SECRET" not in body and "AAAAAAAAAAAA" not in body
-              and "%2Fjobs%2F~01000000000000aa01" in body and "safelinks.protection.outlook.com" in body,
-              "tracking tokens are gone from every link, and the wrapped job link keeps its job id")
+              and "some-mail" not in body and "Alex Rennie" in body and "Hi Alex," in body
+              and "person1@scrubbed.example" in body and "@upwork.com" not in body
+              and "donotreply=upwork.example@mg.upwork.example" in body and "donotreply@upwork.example" in body
+              and "upwork-white-logo@2x.png" in body,
+              "the owner's name and every address are scrubbed, Upwork's own onto a domain that is not "
+              "real, and a picture's file name is not taken for an address")
+        ids = set(re.findall(r"~([0-9]+)", body))
+        check("SECRET" not in body and "22999999999999999999" not in body and "2999999999999999999" not in body
+              and ids == {"021000000000000000701"} and body.count("frkscc=scrubbed000") == 4
+              and "email_uid=1000000000000000701" in body
+              and "http://tracking.scrubbed.example/o/scrubbed" in body and "email.mg.upwork" not in body,
+              f"the job id and each tracking value become invented ones of the same length, and the "
+              f"tracking image's address an invented one ({sorted(ids)})")
+        check("link=title&email_uid=" in body and "?link=more&frkscc=" in body and "Fixed-price  •  $800.00" in body
+              and "\\r\\n[stars]\\r\\n4.9  •  $5K spent  •  GBR" in body,
+              "the layout and its odd characters are left exactly as they were")
+        check("Realname" not in body and "Ashdown Diagnostics needs the risk management file" in body,
+              "a company a description names is changed to an invented one when the helper is told")
+        # ---- the sentence that says why the alert was sent (owner, 2 Dec)
+        check(body.count("You received this email because of your alert settings. If you no longer") == 2
+              and "made up about the reader" not in body and "second sentence" not in body
+              and "you can manage your alert preferences<https://www.upwork.com/ab/notifications/" in body
+              and "reasons for sending: 2" in out.getvalue(),
+              "the sentence at an alert's foot that says why it was sent, which says something of the "
+              "recipient's account, becomes one that says nothing, in the text and in the HTML, and "
+              "the line stays where it was")
+        check(sample.FOOTER.startswith("You received this email because of your alert settings. If you no longer")
+              and "You received this email because of your alert settings. If you no longer"
+              in sample.HTML_ONLY["body_html"]
+              and not make_upwork_fixture._REASON_LEFT.search(
+                  sample.FORWARDED["body_text"] + sample.SEVERAL["body_text"] + sample.HTML_ONLY["body_html"]),
+              "and the invented samples end the same way")
         jobs = fixture.get("expect", {}).get("jobs") or []
         check(fixture.get("expect", {}).get("kind") == "alert" and len(jobs) == 1
-              and jobs[0].get("job_id") == "01000000000000aa01"
+              and jobs[0].get("job_id") == "021000000000000000701"
               and jobs[0].get("title") == "Risk file review for an IVD assay"
-              and jobs[0].get("pay_min") == 800.0,
+              and jobs[0].get("pay_min") == 800.0 and jobs[0].get("client", {}).get("country") == "GBR"
+              and fixture["expect"].get("alert_at") == "2026-12-01T09:12:00Z",
               "its expected reading is what the reader makes of the scrubbed email, for a person to confirm")
         check("READ THE WHOLE FILE BEFORE COMMITTING IT" in out.getvalue(),
               "and it says the file must be read before it is committed")
+        # ---- what it could not scrub it says, and the run fails
+        bare = Path(tmp) / "bare.eml"
+        bare.write_text(HELPER_EML.replace("Hi Jo,", "Hi Jo, your reference is 022999999999999999999."),
+                        encoding="utf-8", newline="\r\n")
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            left = helper.main([str(bare), "--name", "left-over", "--seq", "8", "--out", tmp])
+        check(left == 1 and "STILL IN IT" in said.getvalue() and "job id 022999..." in said.getvalue(),
+              "a job id that stands outside a link is not its to change, so it says the id is still "
+              "in the file and the run fails")
+        # ---- a link written out again, a picture fetched some other way (review, 2 Dec)
+        secret = "eJwSECRETSECRETSECRETSECRETSECRETSECRETSECRET"
+        again = (HELPER_EML
+                 .replace("View job details<https://www.upwork.com/jobs/~022999999999999999999?frkscc=SECRETTOKEN3>",
+                          "View job details<https://links.another.example/?url=https%3A%2F%2Fwww.upwork.com%2Fjobs"
+                          "%2F%7E022999999999999999999%3Ffrkscc%3DSECRETTOKEN3%26email_uid%3D2999999999999999999"
+                          "&to=jo%40forwarder-mailbox.test>")
+                 .replace('<img alt="Upwork" src=',
+                          f'<td background="http://email.mg.upwork.com/b/{secret}BG" '
+                          f'style="background:url(http://email.mg.upwork.com/c/{secret}CSS)"></td>'
+                          f'<img src=http://email.mg.upwork.com/u/{secret}UNQ alt="">'
+                          '<img alt="Upwork" src='))
+        wrapped = Path(tmp) / "wrapped.eml"
+        wrapped.write_text(again, encoding="utf-8", newline="\r\n")
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            code = helper.main([str(wrapped), "--name", "written-again", "--seq", "9", "--out", tmp,
+                                "--scrub", "Jo Example=Alex Rennie", "--scrub", "Jo=Alex",
+                                "--scrub", "Realname Devices=Ashdown Diagnostics"])
+        body = (Path(tmp) / "written-again.json").read_text(encoding="utf-8")
+        check(again != HELPER_EML and code == 0 and "SECRET" not in body and "999999999999" not in body
+              and "forwarder-mailbox" not in body and "%7E021000000000000000901" in body
+              and "frkscc%3Dscrubbed" in body and "email_uid%3D1000000000000000901" in body
+              and "%40scrubbed.example" in body,
+              "a job id, a tracking value and an address inside a link that was written out again, "
+              "its ~ as %7E and its @ as %40, are changed like any other")
+        check("email.mg.upwork" not in body and body.count("tracking.scrubbed.example") == 4,
+              "and a tracking picture is found wherever a page fetches one from: a background, a "
+              f"url() in its styles, a src with no quotes ({body.count('tracking.scrubbed.example')} of 4)")
+        # ---- what only a person can judge is said, and the run fails
+        token = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789AbCdEfGh"
+        loose = Path(tmp) / "loose.eml"
+        loose.write_text(HELPER_EML.replace("Hi Jo,", f"Hi Jo, your reference is {token}."),
+                         encoding="utf-8", newline="\r\n")
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            left = helper.main([str(loose), "--name", "loose", "--seq", "10", "--out", tmp,
+                                "--scrub", "Jo Example=Alex Rennie"])
+        check(left == 1 and f"a long value AbCdEf... of {len(token)} characters" in said.getvalue()
+              and "a greeting that names Jo, which no --scrub replaced" in said.getvalue(),
+              "a long value that came through as it was, and a greeting whose name no --scrub "
+              "replaced, are each said, and the run fails until a person has dealt with them")
+        reworded = Path(tmp) / "reworded.eml"
+        reworded.write_text(HELPER_EML.replace("If you no longer want to get these alerts via email, you can",
+                                               "To stop these alerts you can"),
+                            encoding="utf-8", newline="\r\n")
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            left = helper.main([str(reworded), "--name", "reworded", "--seq", "11", "--out", tmp,
+                                "--scrub", "Jo Example=Alex Rennie", "--scrub", "Jo=Alex",
+                                "--scrub", "Realname Devices=Ashdown Diagnostics"])
+        body = (Path(tmp) / "reworded.json").read_text(encoding="utf-8")
+        check(left == 1 and "the sentence that says why the alert was sent" in said.getvalue()
+              and "made up about the reader" in body,
+              "a reason for sending worded so that the helper did not reach it is said to be still "
+              "in the file, and the run fails")
 
 
 # ------------------------------------------------------------ the inbox
@@ -903,11 +1409,11 @@ def inbox_checks() -> None:
               and row.get("freelance_job_id") == "021000000000000001"
               and row.get("freelance_alert_at") == "2026-11-11T16:05:00Z",
               "with its title, the job's own link for Luke to open, its job id and the date the alert arrived")
-        check(row.get("salary_rate") == "Hourly: $60.00-$90.00"
+        check(row.get("salary_rate") == "Hourly • $60.00 - $90.00"
               and (row.get("pay_currency"), row.get("pay_period"), row.get("pay_min"), row.get("pay_max"))
               == ("USD", "hour", 60.0, 90.0),
               "hourly, the range as written and its currency")
-        check(str(row.get("freelance_snippet") or "").endswith("plan and...")
+        check(str(row.get("freelance_snippet") or "").endswith("plan and…")
               and json.loads(row.get("freelance_skills") or "[]") == ["IEC 62304", "Medical Device", "ISO 13485"]
               and json.loads(row.get("freelance_client") or "{}")
               == {"payment_verified": True, "rating": "4.9", "spend": "$10K+", "country": "United States"},
@@ -933,7 +1439,7 @@ def inbox_checks() -> None:
         check(again.get("duplicates") == 1 and third.get("duplicates") == 1 and len(rows) == 1
               and rows[0]["seen_count"] == 3,
               "the same job arriving twice more, forwarded again and straight from Upwork, is one row, seen three times")
-        check(rows[0]["salary_rate"] == "Hourly: $60.00-$90.00"
+        check(rows[0]["salary_rate"] == "Hourly • $60.00 - $90.00"
               and str(rows[0]["freelance_snippet"]).startswith("We need an experienced consultant")
               and rows[0]["first_seen"] == row["first_seen"],
               "keyed on the Upwork job id, and what the first alert said is not replaced")
@@ -1026,12 +1532,35 @@ def keyword_checks() -> None:
     set_prefs()
     with captured_stderr() as err:
         prefs = rc.read_freelance_prefs(CONFIG)
-    check(prefs == {"keywords": list(rc.DEFAULT_FREELANCE_KEYWORDS), "expire_days": 14}
-          and not err.getvalue(),
-          "the template carries both lines, the starting list and 14 days, and warns of nothing")
+    defaults = {"keywords": list(rc.DEFAULT_FREELANCE_KEYWORDS), "expire_days": 14, "no_alert_days": 21}
+    check(prefs == defaults and not err.getvalue(),
+          "the template carries the three lines, the starting list, 14 days and 21 days, and warns of nothing")
     check(list(rc.DEFAULT_FREELANCE_KEYWORDS) == [
         "medical device", "medtech", "62304", "13485", "14971", "IVD", "IVDR", "MDR", "FDA", "510(k)",
-        "SaMD", "QMS", "design controls", "81001"], "the starting list is the brief's fourteen")
+        "510k", "SaMD", "QMS", "MDSAP", "design controls", "81001"],
+          "the starting list is the brief's fourteen, and 510k and MDSAP from the follow-up")
+    # ---- whole words only, hyphens and slashes read as spaces (owner's follow-up, 2 Dec)
+    check(fl.keyword_hit({"title": "IVDR documentation"}, ["IVD"]) is None
+          and fl.keyword_hit({"title": "IVDR documentation"}, ["IVD", "IVDR"]) == "IVDR"
+          and fl.keyword_hit({"title": "A hamdrive firmware job"}, ["MDR"]) is None
+          and fl.keyword_hit({"title": "An MDR gap assessment"}, ["MDR"]) == "MDR"
+          and fl.keyword_hit({"title": "Medical devices"}, ["medical device"]) is None,
+          "a keyword is found as whole words only: IVD is not in IVDR, and MDR is not in a longer word")
+    check(fl.keyword_hit({"title": "Medical devices"}, ["medical device", "medical devices"]) == "medical devices"
+          and fl.keyword_hit({"title": "IEC62304 lifecycle work"}, ["62304"]) is None
+          and fl.keyword_hit({"title": "IEC62304 lifecycle work"}, ["62304", "IEC62304"]) == "IEC62304"
+          and fl.keyword_hit({"title": "Two IVDs for one analyser"}, ["IVD"]) is None,
+          "whole words means just that: a plural, or a number run into its standard's letters, is "
+          "another word, and is found once it is on the list")
+    check(fl.keyword_hit({"title": "ISO-13485 audit"}, ["13485"]) == "13485"
+          and fl.keyword_hit({"title": "QMS/ISO work"}, ["QMS"]) == "QMS"
+          and fl.keyword_hit({"title": "medical-device software"}, ["medical device"]) == "medical device"
+          and fl.keyword_hit({"title": "Class II – medical device (SaMD)."}, ["SaMD"]) == "SaMD"
+          and fl.keyword_hit({"title": "A design/controls role"}, ["design-controls"]) == "design-controls"
+          and fl.keyword_hit({"title": "FDA Consultant for 510k Submission"}, ["510(k)", "510k"]) == "510k"
+          and fl.keyword_hit({"title": "FDA 510(k) Regulatory Consultant"}, ["510(k)"]) == "510(k)",
+          "hyphens and slashes are read as spaces, in the words and in the keyword, and what stands "
+          "round a word does not hide it")
     row = {"title": "Regulatory lead", "freelance_snippet": "Our samd product needs a 510(K) plan",
            "freelance_skills": json.dumps(["Design Controls"])}
     check(fl.keyword_hit({"title": "MedTech QA consultant"}, prefs["keywords"]) == "medtech"
@@ -1042,27 +1571,71 @@ def keyword_checks() -> None:
           "a keyword matches in the title, the snippet or the skill tags, whatever its capitals")
     check(fl.keyword_hit({"title": "Logo designer for a coffee shop"}, prefs["keywords"]) is None
           and fl.keyword_hit(row, []) is None, "and a row that holds none of them is a miss")
-    set_prefs(freelance_keywords=None, freelance_expire_days=None)
+    set_prefs(freelance_keywords=None, freelance_expire_days=None, freelance_no_alert_days=None)
     with captured_stderr() as err:
         fallback = rc.read_freelance_prefs(CONFIG)
         rc.read_freelance_prefs(CONFIG)
     said = err.getvalue()
-    check(fallback == {"keywords": list(rc.DEFAULT_FREELANCE_KEYWORDS), "expire_days": 14}
+    check(fallback == defaults
           and said.count("WARNING") == 1 and "freelance_keywords" in said
-          and "freelance_expire_days" in said and rc.freelance_fell_back(),
-          "a missing line falls back to the starting list and 14 days, with one logged warning naming both")
+          and "freelance_expire_days" in said and "freelance_no_alert_days" in said
+          and rc.freelance_fell_back(),
+          "a missing line falls back to the starting list, 14 days and 21 days, with one logged "
+          "warning naming all three")
     for bad in ({"freelance_keywords": " , ,"}, {"freelance_expire_days": "0"},
-                {"freelance_expire_days": "soon"}, {"freelance_expire_days": "400"}):
+                {"freelance_expire_days": "soon"}, {"freelance_expire_days": "400"},
+                {"freelance_no_alert_days": "0"}, {"freelance_no_alert_days": "three weeks"}):
         set_prefs(**bad)
         with captured_stderr() as err:
             got = rc.read_freelance_prefs(CONFIG)
-        check(got == {"keywords": list(rc.DEFAULT_FREELANCE_KEYWORDS), "expire_days": 14}
-              and "WARNING" in err.getvalue(), f"an empty or unreadable line falls back too ({bad})")
-    set_prefs(freelance_keywords="  Logo ,  coffee shop, logo,QMS ", freelance_expire_days="7")
+        check(got == defaults and "WARNING" in err.getvalue(),
+              f"an empty or unreadable line falls back too ({bad})")
+    set_prefs(freelance_keywords="  Logo ,  coffee shop, logo,QMS ", freelance_expire_days="7",
+              freelance_no_alert_days="30")
     with captured_stderr() as err:
         custom = rc.read_freelance_prefs(CONFIG)
-    check(custom == {"keywords": ["Logo", "coffee shop", "QMS"], "expire_days": 7} and not err.getvalue(),
-          "the line is read as a comma-separated list, trimmed, a keyword said twice kept once")
+    check(custom == {"keywords": ["Logo", "coffee shop", "QMS"], "expire_days": 7, "no_alert_days": 30}
+          and not err.getvalue(),
+          "the lines are read: a comma-separated list, trimmed, a keyword said twice kept once, and two numbers")
+    # ---- the scorer is not handed the Freelance lines (owner's follow-up, 2 Dec)
+    set_prefs()
+    template = TEMPLATE.read_text(encoding="utf-8")
+    bare = re.sub(r"\n## Freelance\.\n.*?(?=\n## )", "", template, flags=re.S)
+    handed, _source = score_item.load_prefs_text(CONFIG)
+    check("## Freelance." in template and "freelance" not in handed.lower() and handed == bare
+          and "## Title and keywords." in handed and "day_rate_floor_gbp" in handed,
+          "the scorer is handed the preferences file without the Freelance lines, and byte for byte "
+          "what it was handed before they were there")
+    appended = (bare + "\n## Freelance.\n\nThree lines.\n\nfreelance_keywords: IVD, QMS\n"
+                "freelance_expire_days: 14\nfreelance_no_alert_days: 21\n")
+    stray = bare.replace("\n## Welcome.", "\nfreelance_keywords: IVD\n\n## Welcome.", 1)
+    check(rc.without_freelance(appended) == bare and rc.without_freelance(bare) == bare
+          and "freelance" not in rc.without_freelance(stray).lower()
+          and rc.read_freelance_prefs(CONFIG) == defaults,
+          "wherever the lines sit, at the file's end as the deploy appends them among them, and the "
+          "lane still reads them")
+    own = bare + ("\n## Freelance and fractional work.\n\nI would take freelance work beside a main role.\n"
+                  "\n## Freelance.\n\nNotes of my own on freelance rates, with no line a machine reads.\n")
+    check(rc.without_freelance(own) == own
+          and rc.without_freelance(own + "\n## Freelance.\n\nfreelance_expire_days: 14\n") == own
+          and rc.without_freelance(bare.replace("\n", "\r\n") + "\r\n## Freelance.\r\n\r\nfreelance_keywords: IVD\r\n")
+          == bare.replace("\n", "\r\n"),
+          "only the lane's own section goes: a section of the owner's own that speaks of freelance "
+          "work is what he wants from a role, and the scorer is handed it as ever")
+    titled = "# Preferences\n\nA line.\n\n## Freelance.\n\nfreelance_keywords: IVD\n\n# Another title\n\nKept.\n"
+    noted = "## Freelance.\n\nfreelance_expire_days: 14\n\n### A note of my own\n\nKept too.\n"
+    check(rc.without_freelance(titled) == "# Preferences\n\nA line.\n\n# Another title\n\nKept.\n"
+          and rc.without_freelance(noted) == "### A note of my own\n\nKept too.\n",
+          "the section ends at the next heading whatever its level, so nothing under a heading of "
+          "its own goes with it")
+    unended = bare.rstrip("\n")
+    check(rc.without_freelance(unended + "\n\n## Freelance.\n\nfreelance_keywords: IVD\n") == unended + "\n",
+          "a file that ended with no line end before the section was added comes back with one, "
+          "which is the one byte that can differ")
+    with captured_stderr():
+        block = score_item.build_scorer_system(CONFIG)[0]["text"]
+    check("freelance_" not in block and "## Freelance" not in block and "## PREFERENCES." in block,
+          "so the block the scorer is sent holds none of them")
     # ---- changing the list re-sorts the rows on file, in code, with no write
     with tempfile.TemporaryDirectory() as tmp:
         db = fresh(tmp)
@@ -1070,7 +1643,7 @@ def keyword_checks() -> None:
         with no_models():
             run_inbox(db, sample.SEVERAL)
         rows = rows_of(db)
-        now = rows[0]["first_seen"]
+        now = rows[0]["freelance_alert_at"]
         first = fl.build_model(rows, rc.read_freelance_prefs(CONFIG), now)
         set_prefs(freelance_keywords="logo")
         second = fl.build_model(rows, rc.read_freelance_prefs(CONFIG), now)
@@ -1136,6 +1709,46 @@ def clock_checks() -> None:
           "an action starts the fourteen days again")
     check(fl.state_of(row(freelance_fault="x", first_seen=ago(1)), words, now, 14)["group"] == "other",
           "an alert that was not read sits under Other alerts, whatever its subject says")
+    # ---- an alert that was not read waits its days from the day Radar took it (review, 2 Dec)
+    unread = row(title="New job alert: 3 jobs for you", freelance_fault="x", first_seen=ago(2),
+                 freelance_alert_at=ago(40))
+    state = fl.state_of(unread, words, now, 14)
+    check((state["group"], state["at"]) == ("other", iso(moment + timedelta(days=12))),
+          "an old alert that could not be read is not closed as expired the moment it arrives: it "
+          f"waits its fourteen days from the day Radar took it ({state['group']}, {state['at']})")
+    model = fl.build_model([unread], {"keywords": words, "expire_days": 14}, now)
+    check(model["faults"] == 1 and fl.counts(model)["other"] == 1,
+          "so Radar's health counts it, and it is there to be seen under Other alerts")
+    check(fl.state_of(dict(unread, first_seen=ago(14)), words, now, 14)["why"] == "expired"
+          and fl.state_of(dict(unread, freelance_fault=None, title="IVD work"), words, now, 14)["why"] == "expired",
+          "it expires fourteen days after that, and an alert that was read counts from its own date as ever")
+    # ---- the fourteen days count from the alert's own date (owner's follow-up, 2 Dec)
+    old_alert = fl.state_of(row(first_seen=ago(0), freelance_alert_at=ago(30)), words, now, 14)
+    check((old_alert["group"], old_alert["why"], old_alert["at"]) == ("closed", "expired", ago(16))
+          and fl.state_of(row(first_seen=ago(30), freelance_alert_at=ago(3)), words, now, 14)["group"] == "new",
+          "the fourteen days count from the alert's own date, not from the day Radar stored the row: "
+          "an old alert forwarded today is as old as it was")
+    check(fl.state_of(row(first_seen=ago(0), freelance_alert_at=ago(30), freelance_acted_at=ago(1)),
+                      words, now, 14)["group"] == "new"
+          and fl.state_of(row(first_seen=ago(60), freelance_alert_at=ago(60), applied_at=ago(5)),
+                          words, now, 14)["group"] == "applied",
+          "an action on it still starts them again, and the Applied clock is as it was, from the day applied")
+    # ---- the health fact: the last alert, by its own date (owner's follow-up, 2 Dec)
+    watched = [row(id=1, freelance_alert_at="2026-11-29T17:30:00Z"),
+               row(id=2, freelance_alert_at="2026-10-27T23:13:00Z"), row(id=3, lane=None)]
+    limits = {"keywords": words, "expire_days": 14, "no_alert_days": 21}
+    watch = fl.alert_watch(watched, limits, now)
+    check((watch["words"], watch["late"], watch["days"], watch["limit"])
+          == ("Last Upwork alert 29 Nov", False, 2, 21),
+          f"Radar's health is told the date of the last Upwork alert, as a fact ({watch['words']})")
+    check(fl.alert_watch(watched, limits, "2026-12-20T17:29:00Z")["late"] is False
+          and fl.alert_watch(watched, limits, "2026-12-20T17:30:00Z")["late"] is True
+          and fl.alert_watch(watched, dict(limits, no_alert_days=30), "2026-12-25T00:00:00Z")["late"] is False
+          and fl.alert_watch(watched, limits, "2027-01-05T00:00:00Z")["words"] == "Last Upwork alert 29 Nov 2026",
+          "it is late once 21 days have passed with none, the 21 being the preferences file's number")
+    none_yet = fl.alert_watch([row(id=3, lane=None)], limits, now)
+    check((none_yet["words"], none_yet["late"], none_yet["last"]) == ("No Upwork alert yet", False, None),
+          "and a lane no alert has reached is not late: nothing has stopped")
     check(fl.quiet_days() == applications.CLOSE_DAYS == 21,
           "the quiet days for an applied row are the applications board's own 21")
     state = fl.state_of(row(first_seen=ago(60), applied_at=ago(20.9)), words, now, 14)
@@ -1648,10 +2261,12 @@ def page_checks() -> None:
             check(re.findall(r'data-act="(\w+)"', body) == ["apply", "ack"]
                   and "Mark applied" in words and "Acknowledge" in words,
                   "a New row offers Mark applied and Acknowledge")
-            check("Client not named" in words and "Payment Not verified" in words and "Country Germany" in words,
+            check("Client not named" in words and "Payment Not verified" in words and "Spend $400" in words
+                  and "Country Germany" in words,
                   "the client card says Client not named and the facts the alert showed")
-            check("Looking for a QMS consultant to prepare us for our stage one audit. We make a wearable and..." in words,
-                  "From the alert holds the snippet as clipped")
+            check("Looking for a QMS consultant to prepare us for our stage one audit. We make a wearable and…" in words
+                  and "You received this email" not in words and re.search(r"From the alert Posted \d", words),
+                  "From the alert holds the description as clipped, with the day the alert was posted")
             s, applied = get(port, f"/jobs/{ids['applied']}?tab=freelance")
             abody = applied[applied.index('<section class="role'):applied.index("</main>")]
             check(re.findall(r'data-act="(\w+)"', abody) == ["close", "unapply"]
@@ -1769,6 +2384,11 @@ def page_checks() -> None:
             check(s == 200 and "1 Upwork alert Radar could not read" in text(health)
                   and '<a href="/jobs?tab=freelance">Freelance tab</a>' in health,
                   "an alert that could not be read shows as a fault on Radar's health")
+            last = fl.alert_watch(rows_of(db))["words"]
+            s, home_page = get(port, "/")
+            check(last.startswith("Last Upwork alert ") and f'<span class="dot dot-green" title="arriving"></span>{last}</li>' in health
+                  and last in text(home_page),
+                  f"Radar's health says when the last Upwork alert came, as a fact, with its light ({last})")
             post(port, "/ack", {"id": ids["unread"]})
             s, health = get(port, "/radar")
             check("Radar could not read" not in text(health), "until the row is dealt with")
@@ -1859,10 +2479,10 @@ def move_checks() -> None:
         check(rb["source_url"] == "https://www.upwork.com/jobs/~01000000000000f002"
               and rb["freelance_job_id"] == "01000000000000f002",
               "a link kept behind a Safe Links wrapper is unwrapped as it moves")
-        check(json.loads(ra["freelance_client"] or "{}") == {"country": "United States"}
-              and rb["freelance_client"] is None,
-              "the place the inbox filed is kept as the client's country where it is a country, "
-              "and not where it is only Remote")
+        check(ra["freelance_client"] is None and rb["freelance_client"] is None
+              and ra["freelance_alert_at"] == ra["first_seen"],
+              "the place the inbox's extractor filed is not carried over as the client's country, and "
+              "the day Radar stored the row stands in for the alert's own date")
         check(ra["tier"] == "top" and ra["cv_match"] == 91 and ra["scored_at"] == when,
               "the score that was paid for stays on the row as a record, and nothing reads it there")
         left = rows_of(db, "id = ?", (c,))[0]
@@ -1870,19 +2490,37 @@ def move_checks() -> None:
               and rows_of(db, "id = ?", (hand,))[0] == [r for r in everything if r["id"] == hand][0],
               "the applied stray is left for Luke, and the role added by hand is byte for byte as it was")
         # ---- a moved row gets what the first alert never kept, when it is seen again
+        own = {"subject": " Fw: New job alert: A direct stray", "from": sample.OWNER,
+               "date": "Wed, 02 Dec 2026 11:20:00 +0000",
+               "body_text": "________________________________\n"
+                            "From: Upwork Notification <donotreply@upwork.example>\n"
+                            "Sent: Tuesday, October 27, 2026 11:13 PM\n"
+                            "To: Alex Rennie <alex@rennie-qa.example>\n"
+                            "Subject: New job alert: A direct stray\n\n"
+                            + sample.job_block("A direct stray", "https://www.upwork.com/jobs/~01000000000000f001",
+                                               "Hourly  •  $10.00 - $15.00",
+                                               "The words the old path never kept, now on file with the row…",
+                                               ("IEC 62304",), "4.99  •  $28K spent  •  GBR")}
         with no_models():
-            seen = run_inbox(db, {"subject": "New job alert", "from": sample.UPWORK, "date": "",
-                                  "body_text": "A direct stray <https://www.upwork.com/jobs/~01000000000000f001>\n"
-                                               "Hourly: $60-$90\nThe words the old path never kept, now on file...\n"
-                                               "Skills: IEC 62304\nPayment verified | United States\n"})
+            seen = run_inbox(db, own)
         filled = rows_of(db, "id = ?", (a,))[0]
         check(seen.get("duplicates") == 1 and len(rows_of(db)) == 2
               and str(filled["freelance_snippet"]).startswith("The words the old path never kept")
               and json.loads(filled["freelance_skills"]) == ["IEC 62304"]
-              and json.loads(filled["freelance_client"]) == {"payment_verified": True,
-                                                             "country": "United States"},
-              "and when its alert is seen again the snippet, the skills and the client facts it lacked "
-              "arrive on the same row, and what the row already said is kept")
+              and json.loads(filled["freelance_client"])
+              == {"payment_verified": True, "rating": "4.99", "spend": "$28K", "country": "GBR"},
+              "and when its own alert is read again the description, the tags and the client facts "
+              "arrive on the same row, the country as the alert writes it")
+        check((filled["title"], filled["salary_rate"], filled["tier"], filled["cv_match"])
+              == ("A direct stray", "$60-$90 an hour", "top", 91)
+              and (filled["pay_currency"], filled["pay_min"], filled["pay_max"]) == ("USD", 10.0, 15.0),
+              "what the row already said is kept, its paid score among it, and the pay figures it "
+              "never had are the alert's")
+        state = fl.state_of(filled, list(rc.DEFAULT_FREELANCE_KEYWORDS), "2026-12-02T12:00:00Z", 14)
+        check(filled["freelance_alert_at"] == "2026-10-27T23:13:00Z" and filled["first_seen"] == when
+              and (state["group"], state["why"]) == ("closed", "expired"),
+              "its date becomes the alert's own, so a job posted in October is in Closed as expired "
+              "and not New for another fourteen days")
         # ---- a stray Luke dismissed, two strays of one job, a job the lane holds, and the key
         db2 = Path(tmp) / "m2.sqlite"
         seed_jobs_sample.seed(db2)
@@ -2091,6 +2729,15 @@ def docs_checks() -> None:
     trigger = next(n for n in workflow["nodes"] if n["name"] == "Gmail Trigger")
     check(trigger["parameters"]["filters"]["q"] == "-label:radar-processed -label:radar-failed",
           "the inbox workflow is as it was: it filters on labels alone, never on a sender")
+    pack = next(n for n in workflow["nodes"] if n["name"] == "Pack Email")["parameters"]["jsCode"]
+    box = (REPO_ROOT / "docs" / "box-checks-freelance-lane.md").read_text(encoding="utf-8")
+    offered = re.search(r"```js\n(.*?)```", box, re.S)
+    check("const bodyHtml = bodyText ? '' : pick(src.html, src.textHtml);" in pack and "jobAlert" not in pack
+          and offered is not None and "jobAlert ? htmlPart.slice(0, 40000)" in offered.group(1)
+          and "body_text: bodyText.slice(0, 16000)" in offered.group(1) and "Pack Email" in box,
+          "the workflow's copy here hands the HTML over only where there is no text, as it runs today, "
+          "and the change that hands it over beside the text for a job alert is written out for the "
+          "owner to make by hand")
 
 
 def main() -> int:
@@ -2100,7 +2747,7 @@ def main() -> int:
     parser.add_argument("--db", help="accepted for run_all.sh; every check uses its own database")
     parser.parse_args()
     for section in (storage_checks, link_checks, recognise_checks, plumbing_reader_checks,
-                    hostile_checks, helper_checks, inbox_checks, failure_checks, keyword_checks,
+                    place_checks, hostile_checks, helper_checks, inbox_checks, failure_checks, keyword_checks,
                     clock_checks, action_checks, skip_checks, page_checks, tab_checks, move_checks,
                     scan_checks, docs_checks, real_fixture_checks):
         print(f"\n--- {section.__name__}")

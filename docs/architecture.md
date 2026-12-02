@@ -1518,20 +1518,18 @@ explained in the runner.
 
 **Recognising the mail.** `process_email.main` reads the email and asks
 `freelance.recognise` before anything else, so an alert is kept whatever state
-the CV, the floors or the API key are in. An alert is known by what it is,
-never by one address: the subject says New job alert, and the mail says Upwork,
-in its sender, in a link, in the From line a forward's wrapper keeps, or in its
-words. The sender may be an upwork.com address or any mailbox that forwarded
-and wrapped the alert. What can be read of it is the reader's business: an
-alert with no job link to follow is kept unread, with the fault said, and is
-never sent to be scored. Mail that is Upwork's, or holds
-Upwork job links, and is not an alert (a digest, membership, a message) never
-becomes a role: it is logged and left, and the run's note says how many job
-links it held, so an alert whose subject line changed does not go unnoticed.
-Everything else goes down the ordinary path as before, and mail that never
-says Upwork, in its sender, its subject or its body, is answered at once with
-its body not read. A link wrapped by Outlook Safe Links is unwrapped from the
-wrapper's own `url` parameter, in code.
+the CV, the floors or the API key are in. Mail is Upwork's by one of three
+things, never by one address: its sender is an upwork.com address, the From
+line a forward's wrapper keeps names Upwork, or its body holds a link to an
+Upwork job. Upwork's mail whose subject says New job alert is an alert. The
+rest of Upwork's mail (a digest, membership, a message) never becomes a role:
+it is logged and left, and the run's note says how many job links it held, so
+an alert whose subject line changed does not go unnoticed. The word Upwork in
+a body is not one of the three, so another board's alert that mentions Upwork
+goes down the ordinary path as before (owner's follow-up, 2 Dec). Mail that
+never says Upwork at all is answered at once with its body not read. A link
+wrapped by Outlook Safe Links is unwrapped from the wrapper's own `url`
+parameter, in code.
 
 A link is taken as Upwork's only where a browser and the code agree on whose it
 is: the scheme, a host of letters, digits, dots and hyphens, then the path. A
@@ -1539,42 +1537,117 @@ link with a user part or a backslash before its path is nobody's, because a
 browser may open another site than the one its text seems to name, and the link
 is kept for Luke to press.
 
-**Reading it.** `freelance.read_alert` reads the jobs in code: one email can
-hold one job or several. Each job's block opens at its link, or closes at it
-where the link's words name no job ("View job"), and the pay, the snippet, the
-skill tags and the client facts are found in the block by what they look like.
+**Reading it.** `freelance.read_alert` reads the jobs in code, in the layout
+Upwork sends. Six real alerts, scrubbed, are in `test/fixtures/upwork/`, and
+the runner holds the reader to each of them twice: in its text part, as Outlook
+forwards it and n8n hands it over, and in its HTML part alone.
+
+Where an email is handed over with its HTML part and its text part both
+(`freelance.bodies`), the HTML is read first and the text for what the HTML did
+not give: a job the HTML does not hold, and whatever of a job it does not say.
+The HTML part is the alert as Upwork laid it out, whoever sent it on, and a
+text part is what some mailbox or tool made of it, in a layout of its own.
+Today the workflow hands the HTML over only where n8n has no text for the
+email, which is not the same as an email with no text part: for an email that
+is HTML and nothing else, n8n's mail parser writes a text of its own from the
+HTML and hands that over (by its source and its defaults, read and not run:
+wrapped at 80 columns, each link in square brackets, headings in capitals).
+`docs/box-checks-freelance-lane.md` has the
+change to the workflow's Pack Email node that hands the HTML over beside the
+text for a job alert, to be made before alerts arrive by any way but an
+Outlook forward.
+
+    Posted
+    <the title><job link>                    clipped with an ellipsis
+    Hourly  •  $20.00 - $87.00               or Fixed-price  •  $1,000.00
+    <the description>… more<job link>        clipped, then the word more
+    Tag<search link> Tag<search link> +2<search link>      where it has tags
+    Payment verified
+    [verified]
+      •
+    [stars]
+    4.99  •  $36K spent  •  GBR              rating, spend, country
+    View job details<job link>
+
+A job's block runs from its title to the last line that holds its own link, so
+the footer under it is nobody's. All six real alerts hold one job. Several
+jobs in one email are read the same way, a block a job, and that is held only
+to an invented email in the real layout.
+
+Each thing is read by its place in the block, never by its look alone. A title
+that reads like pay, or a description that names a rate, a rating or a sum
+spent, is then still what it is.
+
+- The title is the words on the job's first link, whatever they look like
+  ("QA/RA consultant, $60/hr" is a title). Only where those words name no job
+  (View job details) is it the nearest line above that reads as one. It is the
+  longer of the body's and the subject's, which are the same title clipped at
+  two places, unescaped (a forward can leave `&amp;` in a subject), with its
+  clip mark kept. A subject that names some other job changes nothing. In an
+  email of several jobs the subject's title goes to one job at most: the one
+  whose title the body clips and the subject shows more of, and no job where
+  two could be it.
+- The description is the line that ends with the word more on a link to the
+  job, as written and as clipped.
+- The pay line is above the description, hourly with a range or fixed price
+  with an amount. Each line is read by itself, so a rate the description names
+  is not the job's. A rate of nought ("$0.00 - $0.00") is what an alert shows
+  where the client set no rate: the row keeps how the job pays and no figure,
+  reads Rate not set, with no conversion and no pounds, and a nought is never
+  kept or shown. A K or M multiplies a figure only where it stands against it
+  ($5K), and a range's second figure carries its own sign or stands against
+  the first with a dash.
+- The skill tags are under the description: the words before each link on the
+  line whose every link is an Upwork search. A count of the tags not shown
+  (+2) is not a tag.
+- The client's rating, spend and country share the line under the [stars]
+  image, parted by bullets: the rating is its first figure, the spend the part
+  that says spent, and the country its last part, taken as written, whatever
+  it is (GBR, United States). No list of countries is kept. Where a block has
+  that image, the line under it is the only one read for the three.
+- The alert's own date is the Sent or Date line of the forward's wrapper, under
+  the From line that names Upwork, as Outlook, Gmail and Apple Mail each write
+  it, else the email's own date. A date with no zone is read as UTC. GMT and
+  BST are known, and any other zone's time is read as UTC.
+
+A block with no line that ends with more on the job's link is not laid out as
+Upwork lays one out. Its short lines are read for what they say, and its
+description is its longest run of ordinary lines.
+
+The HTML part is flattened the way the forwarding mailbox writes its own text
+part, so the one reader reads both: a run of white space is one space, a block
+starts a new line, the cells of a row sit side by side, a link is written after
+its words, and an image is its alt text in square brackets. No image is
+fetched, the tracking image among them, and no image's address is kept.
+
 An alert's words are somebody else's, and every email passes the recogniser, so
 the reader reads each character once: no pattern is tried again from every
 place in a run, and the HTML flattener is fed and never closed, because closing
 goes over the rest of a page again for each tag left open. The runner times it
-on mail written to be slow. A K or M multiplies a figure only where it stands
-against it ($5K), never where the next word starts with one ($50.00 More than
-30 hrs/week). A range's second figure carries its own sign or stands against
-the first with a dash, so "$45.00 - 3 to 6 months" is one rate. The pay is one
-fact in five columns, and a later alert fills it whole or not at all. Half a
-character, which the workflow's cut by length can leave,
-is taken out before anything is stored or hashed.
-The reader was written on 2 Dec 2026 with no real Upwork alert within reach, so
-it has not been checked against one, and `test/run_freelance_test.py` fails on
-purpose until real alerts, scrubbed, are in `test/fixtures/upwork/` (its README
-says how, and `test/make_upwork_fixture.py` does the scrubbing). An alert the
-reader cannot follow is never dropped: a job with no title is kept with its
-link, and an alert with no job link is kept as one row under its subject line,
-each with `freelance_fault` set. It sits under Other alerts, and Radar's health
-counts it under Needs you until the row is dealt with.
+on mail written to be slow. Half a character, which the workflow's cut by
+length can leave, is taken out before anything is stored or hashed.
+
+An alert the reader cannot follow is never dropped: a job with no title in the
+body or the subject is kept with its link, and an alert with no job link is
+kept as one row under its subject line, each with `freelance_fault` set. It
+sits under Other alerts, and Radar's health counts it under Needs you until the
+row is dealt with.
 
 **One job, one row.** The same job arriving twice, by a second alert or after
 a hand forward, is one row, keyed on the Upwork job id. A second sighting bumps
 `last_seen` and `seen_count` and fills what the first alert did not say: the
-snippet, the skill tags, the pay, and any client fact the row lacks. It
-replaces nothing and moves no clock, with one exception: a row first kept with
-no title, under its subject line with the fault said, takes its title from a
-later alert that reads in full, and is a fault no more. The row's `url_hash` is
-in the lane's own name space, so Add a role still takes the same link as a role
-of its own. A job a role on Jobs already holds, one Luke added by hand, makes
-no second row, and his role is not touched. A link with no job id is keyed on
-the link, and an alert that could not be read on a digest of its sender,
-subject and date.
+description, the skill tags, and any client fact the row lacks. The pay is one
+fact in five columns, and a row with no figure takes a later alert's whole or
+not at all. It replaces nothing and moves no stamp, with two exceptions. A row
+first kept with no title, under its subject line with the fault said, takes its
+title from a later alert that reads in full, and is a fault no more. And the
+alert's own date is the earliest one known: a row the one-off move made stands
+in with the day Radar stored it, until its own alert is read again and says
+when it was sent. The row's `url_hash` is in the lane's own name space, so Add
+a role still takes the same link as a role of its own. A job a role on Jobs
+already holds, one Luke added by hand, makes no second row, and his role is not
+touched. A link with no job id is keyed on the link, and an alert that could
+not be read on a digest of its sender, subject and date.
 
 **What the inbox records.** Each piece of Upwork mail is one `inbox` row in
 `runs`, because the inbox did run, with no items counted and no tokens: the
@@ -1597,8 +1670,8 @@ it may be Upwork's.
 A stored copy of a derivable fact is a second source of truth that would one
 day disagree with the first.
 
-- New: its title, snippet or skill tags hold one of the keywords, capitals
-  ignored, a keyword matching wherever its letters are.
+- New: its title, description or skill tags hold one of the keywords, as whole
+  words and whatever the capitals.
 - Other alerts: it holds none, or it could not be read. Nothing is thrown away.
 - Applied: `applied_at` is set, by Mark applied.
 - Closed: Acknowledge stamped `acknowledged_at`, or Close role stamped
@@ -1606,25 +1679,53 @@ day disagree with the first.
   row with no action for `freelance_expire_days` closes as expired, because
   Radar cannot check whether the job is still open. An Applied row with no
   action for the board's own quiet days (`applications.CLOSE_DAYS`, 21) closes
-  as no reply, so the Applied count stays honest. Each clock counts from the
-  later of the row's arrival (or the day applied) and `freelance_acted_at`.
-  Neither writes a stamp, and `expired_at` is never set on a Freelance row.
+  as no reply, so the Applied count stays honest. The first clock counts from
+  the later of the alert's own date and `freelance_acted_at`, and the second
+  from the later of the day applied and `freelance_acted_at`. The alert's own
+  date, not the day Radar stored the row: an old alert forwarded by hand today
+  is as old as it was (owner's follow-up, 2 Dec). Neither writes a stamp, and
+  `expired_at` is never set on a Freelance row. One row counts from the day
+  Radar stored it all the same: an alert that could not be read. It is Radar's
+  own business to show, and counted from its own date an old one would be
+  closed as expired the moment it arrived, with nothing under Other alerts and
+  nothing in Radar's health to say the reader had failed.
 
 `freelance.build_model` gives the four lists, newest alert first, and
 `freelance.counts` their counts. The tab's bands and Home's tile both read that
 one function.
 
-**The keywords.** Two labelled lines in the preferences file, read by
+**The keywords.** Three labelled lines in the preferences file, read by
 `radar_common.read_freelance_prefs` the way the read-first lines are:
-`freelance_keywords`, one comma-separated line, and `freelance_expire_days`. A
-line that is missing, empty or unreadable falls back to the starting list and
-14 with one logged warning, and the inbox run's note says so. Settings has
-Freelance keywords as a further group of the Scoring card, as chips in the
+`freelance_keywords`, one comma-separated line, `freelance_expire_days` and
+`freelance_no_alert_days`. A line that is missing, empty or unreadable falls
+back to the starting list, 14 and 21 with one logged warning, and the inbox
+run's note says so. A keyword is matched as whole words, whatever the capitals,
+with hyphens and slashes read as spaces: IVD is not found inside IVDR, MDR is
+not found inside a longer word, and ISO-13485 is read as its words. Whole words
+means just that, so a plural or a number run into its standard's letters is
+another word: "medical devices", "IVDs" and "IEC62304" are found only once
+they are on the list themselves. Settings
+has Freelance keywords as a further group of the Scoring card, as chips in the
 dialog the title and keywords use, saved through `/profile/setting`. Because
 the group is worked out on every draw, a changed list re-sorts every row on
-file at once, with nothing written and nothing re-scored. The scorer reads the
-whole preferences file, these two lines included. The section's words say they
-are read by nothing that scores.
+file at once, with nothing written and nothing re-scored.
+
+The scorer is handed the whole preferences file, so these lines are left out of
+what it is handed (`radar_common.without_freelance`, in
+`score_item.load_prefs_text`): the Freelance section from its heading to the
+next heading of any level, and any `freelance_` line outside it. What the
+scorer is sent is then, byte for byte, what it was sent before the lines were
+added, wherever in the file they sit. That holds for a file that ended with
+one line end before the section was added at its end, as the template and
+Settings write it. Settings trims the end of a file it adds to, so one that
+ended with no line end, or with a blank line, comes back with exactly one.
+
+**Radar's health.** Board freshness, on Radar's health and in Home's health
+panel, has a line for the lane (`freelance.alert_watch`): the date of the last
+Upwork alert on file, by the alert's own date, said as a fact, "Last Upwork
+alert 29 Nov". Its light is green, amber once none has arrived for
+`freelance_no_alert_days`, and hollow before the first. Upwork is no board in
+the registry, because its alerts are not roles.
 
 **The tab.** Jobs has two tabs under its title, Roles and Freelance, each with
 its count: the open roles, and the New alerts. Roles is the page as it was and
@@ -1641,15 +1742,16 @@ tiers' band with the tiers' pill, a count and a chevron: New and Applied open,
 Other alerts and Closed folded. A row is the title, then the money, the
 client's country and the client's spend, with an Upwork tag. The pane is the
 role pane's layout with fewer cards: the title, Money, Client and From the
-alert, which holds the snippet and the skill tags in the advert's place. There
-is no gate tile, no score, no reason, no Prepare application and nothing that
-fetches.
+alert, which holds the description and the skill tags in the advert's place,
+with the day the alert was posted. There is no gate tile, no score, no reason,
+no Prepare application and nothing that fetches.
 
 The money card uses the conversion Add a role uses (`radar_common.gate_pay`
 and `about_words`): the amount as written, then what is left in pounds after
 Upwork's fee at the Settings figure, to the nearest £5, an hourly rate also as
 a day. It says nothing of a pass, a fail or a floor. A currency with no
-exchange rate set says Check the rate, with the link to Settings.
+exchange rate set says Check the rate, with the link to Settings. Where the
+client set no rate it says Rate not set and nothing else.
 
 **The actions.** Open the advert on Upwork is a plain link in a new tab. Mark
 applied, Acknowledge, Close role and their undos go through the routes the same
@@ -1673,9 +1775,12 @@ ordinary role before the lane existed: a row with no lane, not added by hand,
 whose link is an Upwork job. It is safe to run twice. A moved row keeps its
 score as a record of what was spent. It loses its company and its role key and
 takes the lane's source, client and place, and the lane's own key, so its link
-can still be added by hand as a role. The inbox's extractor filed the client's
-country as the role's place, so where the place on file is a country it is kept
-as the client's country. A stray Luke had dismissed is moved acknowledged, so
+can still be added by hand as a role. The day Radar stored it stands in for
+the alert's own date. The place the inbox's extractor filed is not carried over
+as the client's country: the alert's own word would then never replace it. The
+description, the tags and the client facts arrive when its own alert is read
+again, and its date becomes the alert's own. A stray Luke had dismissed is
+moved acknowledged, so
 it arrives in Closed and not back under New: the lane has no dismissal. A stray
 that is marked applied, or has an application on the board or a tailored CV, is
 left where it is and counted. Where two strays are the same Upwork job, or the
