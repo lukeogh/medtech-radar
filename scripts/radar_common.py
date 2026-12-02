@@ -2041,8 +2041,10 @@ def read_read_prefs(config: dict | None = None) -> dict:
 # supply them.
 DEFAULT_FREELANCE_KEYWORDS = (
     "medical device", "medtech", "62304", "13485", "14971", "IVD", "IVDR", "MDR",
-    "FDA", "510(k)", "SaMD", "QMS", "design controls", "81001")
+    "FDA", "510(k)", "510k", "SaMD", "QMS", "MDSAP", "design controls", "81001")
 DEFAULT_FREELANCE_EXPIRE_DAYS = 14
+# Days with no Upwork alert before Radar's health shows the lane amber.
+DEFAULT_FREELANCE_NO_ALERT_DAYS = 21
 _FREELANCE_KEY = "freelance"
 
 
@@ -2063,18 +2065,65 @@ def split_keywords(raw) -> list[str]:
     return out
 
 
-def read_freelance_prefs(config: dict | None = None) -> dict:
-    """{"keywords": [...], "expire_days": 14} from the preferences file.
+def _freelance_defaults() -> dict:
+    return {"keywords": list(DEFAULT_FREELANCE_KEYWORDS),
+            "expire_days": DEFAULT_FREELANCE_EXPIRE_DAYS,
+            "no_alert_days": DEFAULT_FREELANCE_NO_ALERT_DAYS}
 
-    freelance_keywords is one comma-separated line and freelance_expire_days a
-    whole number from 1 to 365, live copy first and the tracked template
-    second. Like read_read_prefs this never raises: a line that is missing,
-    empty or out of its range takes its default, the starting list and 14, and
-    whatever went wrong is one WARNING per run naming every line concerned,
-    because neither the hourly inbox run nor a page may stop over a preference.
+
+def without_freelance(text: str) -> str:
+    """The preferences file as the scorer is handed it: without the Freelance
+    section and its lines (owner's follow-up, 2 Dec).
+
+    The scorer is handed the whole preferences file, and these lines are no
+    part of what Luke wants from a role. With them left out the scorer is
+    handed, byte for byte, what it was handed before the lines were added,
+    wherever in the file they sit: the section goes from its heading to the
+    next heading of any level, and a freelance_ line outside it goes too.
+
+    Only the lane's own section goes: the one headed Freelance and nothing
+    more, that holds a freelance_ line. A section of Luke's own that speaks of
+    freelance work, whatever its heading, is what he wants from a role, and
+    the scorer is handed it as ever. The section ends at the next heading
+    whatever its level, a title above it or a smaller heading under it, so
+    nothing under a heading of its own is ever taken out with it.
+
+    Byte for byte holds for a file that ended with one line end before the
+    section was added to its end, which is how the template and Settings both
+    write it. Settings trims the end of a file it adds to, so a file that
+    ended with none, or with a blank line, comes back with exactly one.
     """
-    out = {"keywords": list(DEFAULT_FREELANCE_KEYWORDS),
-           "expire_days": DEFAULT_FREELANCE_EXPIRE_DAYS}
+    lines = str(text).split("\n")
+    machine = re.compile(r"freelance_[a-z_]+[ \t]*:", re.IGNORECASE)
+    heads = [i for i, line in enumerate(lines)
+             if re.match(r"#{1,6}[ \t]", line)] + [len(lines)]
+    gone: set[int] = set()
+    for start, end in zip(heads, heads[1:]):
+        if (lines[start].strip().lower().rstrip(".") == "## freelance"
+                and any(machine.match(line) for line in lines[start:end])):
+            gone.update(range(start, end))
+    kept = [line for i, line in enumerate(lines) if i not in gone and not machine.match(line)]
+    if len(lines) - 1 in gone and kept and not kept[-1].strip():
+        # The section was the file's last. The blank line that parted it from
+        # the rest is the file's own last line end again, whichever kind of
+        # line end the file uses.
+        kept[-1] = ""
+    return "\n".join(kept)
+
+
+def read_freelance_prefs(config: dict | None = None) -> dict:
+    """{"keywords": [...], "expire_days": 14, "no_alert_days": 21} from the
+    preferences file.
+
+    freelance_keywords is one comma-separated line, and freelance_expire_days
+    and freelance_no_alert_days are each a whole number from 1 to 365, live
+    copy first and the tracked template second. Like read_read_prefs this
+    never raises: a line that is missing, empty or out of its range takes its
+    default, the starting list, 14 and 21, and whatever went wrong is one
+    WARNING per run naming every line concerned, because neither the hourly
+    inbox run nor a page may stop over a preference.
+    """
+    out = _freelance_defaults()
     try:
         config = config or load_config()
         prefs_rel = config.get("prefs_file", "config/profile/preferences.md")
@@ -2101,26 +2150,27 @@ def read_freelance_prefs(config: dict | None = None) -> dict:
         else:
             problems.append("There is no freelance_keywords line, using the "
                             "starting list.")
-        days = re.search(r"^freelance_expire_days:[ \t]*([0-9]+)[ \t]*\r?$", text,
-                         re.IGNORECASE | re.MULTILINE)
-        if days and 1 <= int(days.group(1)) <= 365:
-            out["expire_days"] = int(days.group(1))
-        else:
-            seen = re.search(r"^[^\w\n]*freelance_expire_days\b[^\n]*$", text,
+        for key, name in (("expire_days", "freelance_expire_days"),
+                          ("no_alert_days", "freelance_no_alert_days")):
+            days = re.search(rf"^{name}:[ \t]*([0-9]+)[ \t]*\r?$", text,
+                             re.IGNORECASE | re.MULTILINE)
+            if days and 1 <= int(days.group(1)) <= 365:
+                out[key] = int(days.group(1))
+                continue
+            seen = re.search(rf"^[^\w\n]*{name}\b[^\n]*$", text,
                              re.IGNORECASE | re.MULTILINE)
             problems.append(
-                (f"The freelance_expire_days line {seen.group(0).strip()[:60]!r} is not "
+                (f"The {name} line {seen.group(0).strip()[:60]!r} is not "
                  "a whole number from 1 to 365" if seen
-                 else "There is no freelance_expire_days line")
-                + f", using {DEFAULT_FREELANCE_EXPIRE_DAYS}.")
+                 else f"There is no {name} line")
+                + f", using {out[key]}.")
         if problems:
             _warn_once(_FREELANCE_KEY, f"The Freelance lines in {where} fell back to "
                        "the defaults. " + " ".join(problems))
     except Exception as err:  # noqa: BLE001  never stop a run or a page over a preference
         _warn_once(_FREELANCE_KEY, "The Freelance lines could not be read "
                    f"({type(err).__name__}), using the defaults.")
-        out = {"keywords": list(DEFAULT_FREELANCE_KEYWORDS),
-               "expire_days": DEFAULT_FREELANCE_EXPIRE_DAYS}
+        out = _freelance_defaults()
     return out
 
 

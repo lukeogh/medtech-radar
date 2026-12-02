@@ -405,7 +405,8 @@ def freelance_email(email: dict, kind: str, args, config: dict,
                 result = freelance.ingest(conn, email, radar_common.now_iso(), config)
                 note = result["note"]
             else:
-                held = len(set(freelance.job_links(freelance.body_text(email))))
+                held = len({link for text in freelance.bodies(email)
+                            for link in freelance.job_links(text)})
                 note = ("upwork mail, not a job alert, nothing kept"
                         + (f", {held} job link{'' if held == 1 else 's'} in it" if held else "")
                         + f": {subject}")

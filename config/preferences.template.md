@@ -65,12 +65,16 @@ auto_read_daily_cap: 50
 
 ## Freelance.
 
-Two machine-readable lines, read by the Freelance tab on Jobs and by nothing
-that scores. The keywords say which Upwork job alerts are New, and the number
-is the days an alert waits with no action before it closes.
+Three machine-readable lines, read by the Freelance tab on Jobs and by Radar's
+health, and left out of what the scorer is handed. The keywords say which
+Upwork job alerts are New, matched as whole words. The first number is the
+days an alert waits with no action before it closes, counted from the alert's
+own date. The second is the days with no alert at all before Radar's health
+shows it.
 
-freelance_keywords: medical device, medtech, 62304, 13485, 14971, IVD, IVDR, MDR, FDA, 510(k), SaMD, QMS, design controls, 81001
+freelance_keywords: medical device, medtech, 62304, 13485, 14971, IVD, IVDR, MDR, FDA, 510(k), 510k, SaMD, QMS, MDSAP, design controls, 81001
 freelance_expire_days: 14
+freelance_no_alert_days: 21
 
 ## Title and keywords.
 

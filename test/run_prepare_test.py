@@ -685,12 +685,16 @@ def prompt_checks() -> None:
         spec = score_item.build_scorer_system(CFG, basis="spec")
     prefs = radar_common.load_config()["prefs_file"]
     prefs_text = Path(prefs).read_text(encoding="utf-8")
+    # The scorer is not handed the Freelance lines (2 Dec): what it is handed
+    # is the file as it was before they were added, cut here by hand.
+    as_before = re.sub(r"\n## Freelance\.\n.*?(?=\n## |\Z)", "", prefs_text, flags=re.S)
     expected_card = (card_part
                      + "\n\n## CV TEXT. Capability evidence, source "
                      + "test/fixtures/profile_snapshot.md.\n\n" + FIXTURE_CV
                      + f"\n\n## PREFERENCES. Desire evidence, source {prefs}.\n\n"
-                     + prefs_text)
-    check(card[0]["text"] == expected_card
+                     + as_before)
+    check("## Freelance." in prefs_text and "## Freelance." not in card[0]["text"]
+          and "freelance_" not in card[0]["text"] and card[0]["text"] == expected_card
           and card.prompt_version == spec.prompt_version == version
           and card.cv_lines is None and card.basis == "card",
           "a card is scored with the card rubric, the CV as it is and the "

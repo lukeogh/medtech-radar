@@ -245,7 +245,7 @@ def alert_section(o: dict) -> str:
     if not parts:
         parts.append('<p class="fl-none">No snippet or skills</p>')
     when = _day(fl.alert_at(o))
-    head = f'<span class="advert-read">Arrived {esc(when)}</span>' if when else ""
+    head = f'<span class="advert-read">Posted {esc(when)}</span>' if when else ""
     return ('<section class="advert" aria-labelledby="advert-heading" tabindex="-1" id="advert">'
             f'<header class="sec-head advert-head">{page_frame.chip("story", "jobs")}'
             f'<h3 class="sec-title" id="advert-heading">From the alert</h3>{head}</header>'
@@ -434,6 +434,10 @@ FREELANCE_CSS = """
 .fl-skills .tag{height:24px;font-weight:500;white-space:normal;overflow-wrap:anywhere}
 .advert-body > .advert-text p:last-child{margin-bottom:8px}
 @media (max-width:767.98px){.app[data-tab="freelance"] .role .set-rate{min-height:44px}}
+/* A phone's page is as tall as the screen at least. This list is often a
+   short one, and what is left over goes under it, not into the page head,
+   whose lines would otherwise be spread apart. */
+@media (max-width:767.98px){.app[data-tab="freelance"]{grid-template-rows:var(--bar-h) auto 1fr}}
 """
 
 
